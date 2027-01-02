@@ -691,6 +691,8 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
                 continue;
             }
             let text_len = st.text.len();
+            // One piece per selected paragraph: the runs are split once and normalized once.
+            let mut pieces: Vec<(std::ops::Range<usize>, (designcraft_doc::CharProps, f64))> = Vec::new();
             for (i, pr) in st.para_ranges().into_iter().enumerate() {
                 // A selected paragraph return belongs to its paragraph: an empty paragraph's mark alone sets that line's height.
                 let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
@@ -700,8 +702,9 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
                     continue;
                 }
                 let (pp, pc) = styles.resolve_para(&para);
-                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
+                pieces.push((r, (pc, pp.auto_leading)));
             }
+            st.format_pieces(&pieces, |f, (pc, auto_pct)| step(f, pc, *auto_pct, &mut out));
         }
         Ok(out)
     })
@@ -740,15 +743,19 @@ pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
             if para {
                 st.format_paras(r, |pf| unlink_para(&styles, pf));
             } else {
-                let ranges = st.para_ranges();
-                for (pi, pr) in ranges.into_iter().enumerate() {
-                    let (a, b) = (pr.start.max(r.start), pr.end.min(r.end));
-                    if a >= b {
-                        continue;
-                    }
-                    let (_, pc) = styles.resolve_para(&st.paras[pi]);
-                    st.format_chars(a..b, |f| unlink_run(&styles, &pc, f));
-                }
+                let pieces: Vec<_> = st
+                    .para_ranges()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(pi, pr)| {
+                        let (a, b) = (pr.start.max(r.start), pr.end.min(r.end));
+                        (a < b).then(|| {
+                            let (_, pc) = styles.resolve_para(&st.paras[pi]);
+                            (a..b, pc)
+                        })
+                    })
+                    .collect();
+                st.format_pieces(&pieces, |f, pc| unlink_run(&styles, pc, f));
             }
         }
         ok()
@@ -1020,6 +1027,56 @@ mod style_link_tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// Break Link over two paragraphs with different inherited character defaults keeps each
+    /// paragraph's look, clears the selected character-style links, and leaves unselected text linked.
+    #[test]
+    fn breaking_character_links_across_two_paragraphs_keeps_both_looks() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Big", "chars": {"size": 18}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Small", "chars": {"size": 10}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Em", "chars": {"fontStyle": "Italic", "tracking": 20}})).unwrap();
+        let text = "keep one two\nthree four keep";
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": text})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let ret = text.find('\n').unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 2, "focus": 2})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Big"})).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": ret + 2, "focus": ret + 2})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Small"})).unwrap();
+        // Link both paragraphs (not the return) to the character style first.
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": ret})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Em"})).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": ret + 1, "focus": text.len()})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Em"})).unwrap();
+        let attrs_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()
+        };
+        let selected = [5, 10, ret + 1, ret + 7];
+        let adjacent = [0, text.len() - 3];
+        let before: Vec<_> = selected.iter().chain(adjacent.iter()).map(|&at| attrs_at(&mut s, at)).collect();
+        assert_eq!(before[0]["chars"]["size"], 18.0, "the first paragraph inherits 18pt");
+        assert_eq!(before[2]["chars"]["size"], 10.0, "the second paragraph inherits 10pt");
+
+        // The selection spans the paragraph return: 5..23 = "one two\nthree four".
+        s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 23})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "character"})).unwrap();
+
+        for (i, &at) in selected.iter().enumerate() {
+            let a = attrs_at(&mut s, at);
+            assert_eq!(a["characterStyle"], "[None]", "the selected link is gone at {at}");
+            assert_eq!(a["chars"], before[i]["chars"], "the look is kept at {at}");
+        }
+        assert_eq!(attrs_at(&mut s, selected[0])["paragraphStyle"], "Big");
+        assert_eq!(attrs_at(&mut s, selected[2])["paragraphStyle"], "Small");
+        for (i, &at) in adjacent.iter().enumerate() {
+            let a = attrs_at(&mut s, at);
+            assert_eq!(a["characterStyle"], "Em", "the unselected text keeps its link at {at}");
+            assert_eq!(a["chars"], before[selected.len() + i]["chars"], "the unselected text looks the same at {at}");
+        }
+    }
 
     #[test]
     fn bold_and_italic_follow_the_family_and_toggle() {
@@ -1999,6 +2056,24 @@ mod leading_step_tests {
         assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 12.0}), "the 10pt run moved by 2, not to the first run's 12pt for both");
         assert_eq!(leading_at(&mut s, 3), json!({"kind": "points", "value": 16.4}), "the Auto run resolved (12pt text at 120%) then stepped");
         assert_eq!(leading_at(&mut s, 5), json!({"kind": "points", "value": 22.0}), "the 20pt run moved by 2, keeping its own value");
+    }
+
+    #[test]
+    fn each_selected_paragraph_steps_from_its_own_auto_leading() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "one\ntwo"})).unwrap();
+        // The second paragraph has Auto Leading 200%, so its 12pt text starts at 24pt.
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 4, "focus": 7})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"autoLeading": 2.0}})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 16.4}), "the first paragraph uses 120%");
+        assert_eq!(leading_at(&mut s, 4), json!({"kind": "points", "value": 26.0}), "the second paragraph uses its own 200%");
     }
 
     #[test]
