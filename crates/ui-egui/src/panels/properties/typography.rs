@@ -91,11 +91,26 @@ struct ParagraphRow {
     enabled: bool,
     shortcut: Option<String>,
     action: ParagraphAction,
+    /// The rows of its submenu: a row with any opens it and runs nothing itself.
+    submenu: Vec<ParagraphRow>,
 }
 
 /// The Paragraph panel menu, in the order of InDesign's, in groups set off by separators.
 fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
-    let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action };
+    let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action, submenu: Vec::new() };
+    // Hanging Type and Kinsoku Type, each a submenu, lead the menu under Show CJK Features (as InDesign's).
+    let composition = {
+        use crate::dialogs::style_cjk::{KINSOKU_HANGS, KINSOKU_TYPES, kinsoku_type_value};
+        let hang = p["kinsokuHang"].as_str().unwrap_or("none");
+        let kind = kinsoku_type_value(p["kinsokuType"].as_str().unwrap_or_default());
+        [("Hanging Type:", "kinsokuHang", hang, KINSOKU_HANGS), ("Kinsoku Type:", "kinsokuType", kind, KINSOKU_TYPES)]
+            .into_iter()
+            .map(|(label, key, current, options)| ParagraphRow {
+                submenu: options.iter().map(|&(v, l)| row(l, Some(v == current), true, ParagraphAction::Attrs(json!({key: v})))).collect(),
+                ..row(label, None, true, ParagraphAction::Nothing)
+            })
+            .collect::<Vec<_>>()
+    };
     let composers: Vec<ParagraphRow> = composer_entries(&p["composer"], &p["worldReady"])
         .into_iter()
         .map(|(label, selected, set)| row(label, Some(selected), true, ParagraphAction::Attrs(set)))
@@ -131,6 +146,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
         enabled: true,
         shortcut: crate::menus::shortcut_of(app, id).map(|sc| crate::menus::shortcut_text(&sc)),
         action: ParagraphAction::Command(id),
+        submenu: Vec::new(),
     })
     .collect();
     // Restart Numbering at 1, or Continue Numbering from the paragraph before, for a numbered list.
@@ -156,7 +172,11 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
             row(label, Some(on), true, action)
         })
         .collect();
-    vec![composers, options, dialogs, lists, direction]
+    let mut groups = vec![composers, options, dialogs, lists, direction];
+    if crate::cjk_features(app) {
+        groups.insert(0, composition);
+    }
+    groups
 }
 
 /// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog. A UI command's dialog opens
@@ -176,8 +196,9 @@ fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) -> Result<
     }
 }
 
-/// The UI command a Paragraph panel menu row fires: `{row}` runs the row whose English label is `row`. The dock's menu
-/// on the panel's tab strip shows the rows of [`paragraph_menu_rows`] as this command, one parameter per row.
+/// The UI command a Paragraph panel menu row fires: `{row}` runs the row whose English label is `row`, and
+/// `{row, choice}` the row `choice` of the submenu `row`. The dock's menu on the panel's tab strip shows the rows of
+/// [`paragraph_menu_rows`] as this command, one parameter set per row.
 pub const MENU_COMMAND: &str = "window.paragraphMenu";
 
 /// A Paragraph panel menu row as the dock's menu shows it.
@@ -190,11 +211,33 @@ pub struct MenuEntry {
     pub(crate) checked: Option<bool>,
     pub(crate) enabled: bool,
     pub(crate) shortcut: Option<String>,
+    /// The English label of the submenu row this row is under, for a row of a submenu.
+    pub(crate) parent: Option<&'static str>,
+    /// The rows of its submenu: a row with any opens it and has no command of its own.
+    pub(crate) submenu: Vec<MenuEntry>,
 }
 
 impl MenuEntry {
     fn command(&self) -> craft_keymap::CommandRef {
-        craft_keymap::CommandRef::with_params(MENU_COMMAND, json!({ "row": self.row }))
+        let params = match self.parent {
+            Some(parent) => json!({ "row": parent, "choice": self.row }),
+            None => json!({ "row": self.row }),
+        };
+        craft_keymap::CommandRef::with_params(MENU_COMMAND, params)
+    }
+
+    fn of(lang: &str, r: ParagraphRow, parent: Option<&'static str>) -> MenuEntry {
+        let title = crate::i18n::tr(lang, r.label);
+        MenuEntry {
+            row: r.label,
+            // A submenu's name is the dialogs' field label in the translations, with its colon.
+            title: if r.submenu.is_empty() { title } else { title.trim_end_matches([':', '\u{ff1a}']) }.to_owned(),
+            checked: r.checked,
+            enabled: r.enabled,
+            shortcut: r.shortcut,
+            parent,
+            submenu: r.submenu.into_iter().map(|sub| MenuEntry::of(lang, sub, Some(r.label))).collect(),
+        }
     }
 }
 
@@ -210,6 +253,10 @@ fn menu_rows_for_selection(app: &mut DesignApp) -> Vec<Vec<ParagraphRow>> {
             _ if attrs.is_none() => {
                 row.checked = None;
                 row.enabled = false;
+                for sub in &mut row.submenu {
+                    sub.checked = None;
+                    sub.enabled = false;
+                }
             }
             _ => {}
         }
@@ -221,25 +268,11 @@ fn menu_rows_for_selection(app: &mut DesignApp) -> Vec<Vec<ParagraphRow>> {
 pub fn panel_menu(app: &mut DesignApp) -> Vec<Vec<MenuEntry>> {
     let groups = menu_rows_for_selection(app);
     let lang = app.ui.language.clone();
-    groups
-        .into_iter()
-        .map(|group| {
-            group
-                .into_iter()
-                .map(|r| MenuEntry {
-                    row: r.label,
-                    title: crate::i18n::tr(&lang, r.label).to_owned(),
-                    checked: r.checked,
-                    enabled: r.enabled,
-                    shortcut: r.shortcut,
-                })
-                .collect()
-        })
-        .collect()
+    groups.into_iter().map(|group| group.into_iter().map(|r| MenuEntry::of(&lang, r, None)).collect()).collect()
 }
 
-/// The dock menu rows of `menu`: a command row each, with the shortcut of the dialog a row opens, and a separator
-/// between groups.
+/// The dock menu rows of `menu`: a command row each, with the shortcut of the dialog a row opens, a submenu row for a
+/// row with a submenu, and a separator between groups.
 pub fn panel_menu_rows(menu: &[Vec<MenuEntry>]) -> Vec<craft_ui_widgets::menu::PanelRow> {
     use craft_ui_widgets::menu::PanelRow;
     let mut rows = Vec::new();
@@ -248,6 +281,10 @@ pub fn panel_menu_rows(menu: &[Vec<MenuEntry>]) -> Vec<craft_ui_widgets::menu::P
             rows.push(PanelRow::Separator);
         }
         rows.extend(group.iter().map(|entry| match &entry.shortcut {
+            _ if !entry.submenu.is_empty() => {
+                let rows = entry.submenu.iter().map(|sub| PanelRow::Command(sub.command())).collect();
+                PanelRow::SubmenuEnabled(entry.title.clone().into(), entry.enabled, rows)
+            }
             Some(keys) => PanelRow::Shortcut(entry.command(), keys.clone().into()),
             None => PanelRow::Command(entry.command()),
         }));
@@ -258,7 +295,7 @@ pub fn panel_menu_rows(menu: &[Vec<MenuEntry>]) -> Vec<craft_ui_widgets::menu::P
 /// Puts each row of `menu` on the board's command states: its label, check and enabled state.
 pub fn set_menu_states(menu: &[Vec<MenuEntry>], states: &mut craft_ui_widgets::runtime::commands::CommandStates) {
     use craft_ui_widgets::runtime::commands::CommandState;
-    for entry in menu.iter().flatten() {
+    for entry in menu.iter().flatten().flat_map(|entry| std::iter::once(entry).chain(&entry.submenu)).filter(|entry| entry.submenu.is_empty()) {
         let state = CommandState::new().enabled(entry.enabled).title(entry.title.as_str());
         states.set(entry.command(), entry.checked.map_or(state.clone(), |on| state.checked(on)));
     }
@@ -270,8 +307,9 @@ pub fn menu_command_def(lang: &str) -> craft_keymap::CommandDef {
     CommandDef::new(CommandRef::new(MENU_COMMAND), crate::i18n::tr(lang, "Paragraph Panel Menu"), Scope::app()).with_dispatch(Dispatch::App)
 }
 
-/// Runs [`MENU_COMMAND`]: the row of the Paragraph panel menu whose English label is `params.row`, as the selection
-/// has it now. A row that is disabled, or one the menu does not have, is refused; a row the app does not do yet says so.
+/// Runs [`MENU_COMMAND`]: the row of the Paragraph panel menu whose English label is `params.row` (or the row
+/// `params.choice` of that row's submenu), as the selection has it now. A row that is disabled, or one the menu does not
+/// have, is refused; a row the app does not do yet says so.
 pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String> {
     let Some(label) = params.get("row").and_then(Value::as_str) else {
         return Err("`row` must name a row of the Paragraph panel menu".into());
@@ -279,6 +317,14 @@ pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String
     let groups = menu_rows_for_selection(app);
     let Some(row) = groups.into_iter().flatten().find(|r| r.label == label) else {
         return Err(format!("the Paragraph panel menu has no row {label:?} now"));
+    };
+    let (label, row) = match (params.get("choice").and_then(Value::as_str), row.submenu.is_empty()) {
+        (None, true) => (label.to_owned(), row),
+        (None, false) => return Err(format!("{label} is a submenu: `choice` must name one of its rows")),
+        (Some(choice), _) => match row.submenu.into_iter().find(|r| r.label == choice) {
+            Some(sub) => (format!("{label} {choice}"), sub),
+            None => return Err(format!("the Paragraph panel menu has no row {choice:?} under {label:?} now")),
+        },
     };
     if row.action == ParagraphAction::Unsupported {
         return Err(format!("{label} is not supported yet"));
@@ -324,10 +370,14 @@ fn caption_font() -> egui::FontId {
 
 /// The width of the widest of `labels` in the interface language: a column's caption cells.
 fn caption_width(app: &DesignApp, ui: &Ui, labels: &[&str]) -> f32 {
+    shown_caption_width(ui, labels.iter().map(|l| crate::i18n::tr(&app.ui.language, l)))
+}
+
+/// The width of the widest of `captions` as they are shown: a column's caption cells.
+pub(in crate::panels::properties) fn shown_caption_width<'a>(ui: &Ui, captions: impl Iterator<Item = &'a str>) -> f32 {
     let t = Tokens::get(ui.ctx());
-    labels
-        .iter()
-        .map(|l| ui.painter().layout_no_wrap(crate::i18n::tr(&app.ui.language, l).to_string(), caption_font(), t.text).size().x)
+    captions
+        .map(|caption| ui.painter().layout_no_wrap(caption.to_owned(), caption_font(), t.text).size().x)
         .fold(0.0, f32::max)
         // The framework's text takes its own room around a word: a caption cell as wide as the bare word wraps it.
         .ceil()
@@ -893,6 +943,11 @@ mod framework {
             }
         }
         ui.add_space(4.0);
+        // Kinsoku Set and Mojikumi Set end the panel under Show CJK Features, as InDesign's.
+        if crate::cjk_features(app) {
+            ui.add_space(6.0);
+            crate::panels::properties::text::framework::composition(app, ui, &p, fw, false);
+        }
     }
 }
 
@@ -957,6 +1012,143 @@ mod framework_tests {
         };
         assert!(run(&mut app, "Convert Bullets and Numbering to Text").contains("not supported"));
         assert!(!run(&mut app, "Left to Right").contains("not supported"));
+    }
+
+    /// With Show CJK Features the Paragraph panel ends with the kinsoku set and the mojikumi set, and its menu starts
+    /// with Hanging Type and Kinsoku Type, each a submenu whose pick sets the paragraph; without, it has none of them.
+    #[test]
+    fn the_paragraph_panel_has_the_composition_settings_where_cjk_features_show() {
+        let mut app = document();
+        text_frame(&mut app, "漢字、仮名。");
+        app.run("prefs.set", json!({"cjkFeatures": false})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        assert!(!has(&h, Role::ComboBox, "Mojikumi Set"), "Western: no composition rows");
+        let menu = super::panel_menu(h.state_mut());
+        assert!(menu.iter().flatten().all(|e| e.submenu.is_empty()), "Western: no composition submenus");
+        h.state_mut().run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        steps(&mut h, 3);
+        pick(&mut h, "Mojikumi Set", "Half-Width Line-End Punctuation");
+        assert_eq!(text_attrs(&mut h)["para"]["mojikumi"], "LineEndAllOneHalfEmEnum");
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "HardKinsoku");
+        // The submenus lead the menu, named without the dialogs' colon, and the dock shows each as a submenu row.
+        let menu = super::panel_menu(h.state_mut());
+        let titles: Vec<&str> = menu[0].iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["Hanging Type", "Kinsoku Type"]);
+        let rows = super::panel_menu_rows(&menu);
+        assert!(matches!(
+            &rows[..2],
+            [craft_ui_widgets::menu::PanelRow::SubmenuEnabled(_, true, _), craft_ui_widgets::menu::PanelRow::SubmenuEnabled(_, true, _)]
+        ));
+        for (submenu, entry, key, value) in
+            [("Hanging Type:", "Standard", "kinsokuHang", "regular"), ("Kinsoku Type:", "Push Out Only", "kinsokuType", "KinsokuPushOutOnly")]
+        {
+            let run = |h: &mut Window, params| crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &params).expect("a UI command");
+            assert!(run(&mut h, json!({"row": submenu})).is_err(), "{submenu} runs nothing itself");
+            run(&mut h, json!({"row": submenu, "choice": entry})).expect("the submenu's row runs");
+            assert_eq!(text_attrs(&mut h)["para"][key], value, "{submenu} › {entry}");
+            let menu = super::panel_menu(h.state_mut());
+            let sub = &menu[0].iter().find(|e| e.row == submenu).expect("the submenu").submenu;
+            let checked: Vec<&str> = sub.iter().filter(|e| e.checked == Some(true)).map(|e| e.row).collect();
+            assert_eq!(checked, [entry], "the picked row is the checked one");
+        }
+    }
+
+    /// A kinsoku set only a table cell's paragraph has is in the cell's Kinsoku Set menu, so picking it again after
+    /// another set gives it back.
+    #[test]
+    fn a_kinsoku_set_only_a_table_cell_uses_is_in_that_cells_menu() {
+        let mut app = document();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).expect("a text frame");
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).expect("a table");
+        app.run("table.setCell", json!({"row": 0, "col": 0, "text": "漢字、仮名。"})).expect("the cell's text");
+        app.run("table.select", json!({"story": table["story"], "table": table["table"], "rows": [0, 0], "cols": [0, 0]})).expect("the cell");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "CellRules", "noStart": "、。"}}})).expect("the cell's set");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "CellRules");
+        click(&mut h, Role::ComboBox, "Kinsoku Set");
+        assert!(h.query_all_by_label("Hard Kinsoku").next().is_some(), "the built-in sets stay");
+        let at = h.query_all_by_label("CellRules").last().expect("the cell's own set is listed").rect().center();
+        click_at(&mut h, at);
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["noStart"], "、。", "the set goes by value");
+    }
+
+    /// The Kinsoku Set menu follows the document: a set another paragraph gets while the panel is open is listed.
+    #[test]
+    fn the_kinsoku_set_menu_lists_a_set_the_document_gets_while_the_panel_is_open() {
+        let mut app = document();
+        let (_, story) = text_frame(&mut app, "漢字、仮名。\n二段落目。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        click(&mut h, Role::ComboBox, "Kinsoku Set");
+        assert!(h.query_all_by_label("LateRules").next().is_none(), "not in the document yet");
+        h.key_press(egui::Key::Escape);
+        steps(&mut h, 2);
+        let second = "漢字、仮名。\n".len();
+        let app = h.state_mut();
+        app.run("text.select", json!({"story": story, "anchor": second, "focus": second})).expect("the second paragraph");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "LateRules", "noStart": "。"}}})).expect("its set");
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).expect("the first paragraph");
+        steps(&mut h, 2);
+        pick(&mut h, "Kinsoku Set", "LateRules");
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "LateRules");
+    }
+
+    /// A set the document has under a built-in set's name is the set its label picks: the document's rules, not the
+    /// built-in ones, reach another paragraph, and a table cell's own rules stay the cell's when its label is picked.
+    #[test]
+    fn a_built_in_names_label_picks_the_documents_set_of_that_name() {
+        let own_rules = |h: &mut Window| text_attrs(h)["para"]["kinsoku"].clone();
+        let mut app = document();
+        let (_, story) = text_frame(&mut app, "漢字、仮名。\n二段落目。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let second = "漢字、仮名。\n".len();
+        app.run("text.select", json!({"story": story, "anchor": second, "focus": second})).expect("the second paragraph");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "HardKinsoku", "noStart": "X"}}})).expect("the document's set");
+        let documents = app.session.execute("type.selectionAttrs", &json!({})).expect("attrs")["para"]["kinsoku"].clone();
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).expect("the first paragraph");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(own_rules(&mut h), documents, "the document's rules, not the built-in set's");
+        // A cell's set of that name with rules of its own.
+        let app = h.state_mut();
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).expect("a table");
+        app.run("table.setCell", json!({"row": 0, "col": 0, "text": "漢字"})).expect("the cell's text");
+        app.run("table.select", json!({"story": table["story"], "table": table["table"], "rows": [0, 0], "cols": [0, 0]})).expect("the cell");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "HardKinsoku", "noStart": "Y"}}})).expect("the cell's set");
+        steps(&mut h, 2);
+        let cells = own_rules(&mut h);
+        assert_ne!(cells, documents);
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(own_rules(&mut h), cells, "the cell keeps its rules");
+    }
+
+    /// The captions of the composition rows are shown whole in every interface language: a language whose captions
+    /// are longer gets a wider caption column, and each select starts after its caption.
+    #[test]
+    fn the_composition_captions_fit_their_translations() {
+        let cells = |lang: &str| {
+            let mut app = document();
+            text_frame(&mut app, "Hello");
+            app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+            app.ui.language = lang.into();
+            let h = open(app, crate::panels::properties::paragraph_panel);
+            ["Kinsoku Set:", "Mojikumi Set:"].map(|key| {
+                let shown = crate::i18n::tr(lang, key).to_owned();
+                let caption = h.query_all_by_label(&shown).next().unwrap_or_else(|| panic!("{lang}: the caption {shown}")).rect();
+                let select = h.query_all_by_role_and_label(Role::ComboBox, shown.trim_end_matches(':')).next().expect("its select").rect();
+                (caption, select)
+            })
+        };
+        let (english, swedish) = (cells("en"), cells("sv"));
+        for ((caption, select), (longer, _)) in english.into_iter().zip(swedish) {
+            assert!(select.left() >= caption.right(), "the select starts after its caption: {caption:?} {select:?}");
+            assert!(longer.width() > caption.width() + 1.0, "Swedish names these rows at more length: {longer:?} {caption:?}");
+        }
+        for (caption, select) in swedish {
+            assert!(select.left() >= caption.right() && select.width() >= 60.0, "{caption:?} {select:?}");
+        }
     }
 
     #[test]

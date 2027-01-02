@@ -527,6 +527,9 @@ impl<'a> Ex<'a> {
             el.set(&key, value);
         }
         props.extend(properties.into_iter().map(crate::xml::from_craft));
+        if a.kinsoku == Some(None) {
+            props.push(p("KinsokuSet", "string", crate::names::DEFAULT_KINSOKU_RULES));
+        }
         self.para_nested_styles(props, a, parent);
         self.para_alignment_attrs(el, a, parent);
         self.para_flow_attrs(el, a);
