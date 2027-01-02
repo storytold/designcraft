@@ -27,8 +27,9 @@ impl XrefIndex {
     /// stay unresolved (their anchors' pages hardly move), but their running headers show what
     /// they show on the page, since a long one can push an anchor onto the next page. Those come
     /// from a running-header index of its own, built once, in which the stories that hold
-    /// cross-references, sit in anchored frames, or are wrapped by a story in an anchored frame, are composed outside the cache too, so
-    /// nothing comes back here.
+    /// cross-references, show running headers in their table cells or notes, sit in anchored frames,
+    /// or are wrapped by a story in an anchored frame, are composed outside the cache too, so
+    /// nothing comes back here and the cache keeps no running-header index made before this one.
     pub fn build(doc: &Document, get: &dyn Fn(StoryId) -> Arc<ComposedStory>) -> XrefIndex {
         let mut pages = HashMap::new();
         let mut running: Option<Arc<crate::vars::RunningIndex>> = None;
@@ -46,6 +47,7 @@ impl XrefIndex {
                                 // An anchored frame's story (itself or a wrap neighbour) would compose its host through the cache too.
                                 Some(src)
                                     if has_xrefs(src)
+                                        || crate::vars::has_running(doc, src)
                                         || anchored(src)
                                         || crate::wrap::neighbours(doc, s).iter().any(|n| doc.stories.get(n).is_some_and(|ns| anchored(ns))) =>
                                 {

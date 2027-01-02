@@ -61,9 +61,13 @@ pub fn has_vars(st: &Story) -> bool {
 /// Does the story (or any embedded table cell, footnote or endnote) contain a running-header
 /// variable instance?
 pub fn has_running(doc: &Document, st: &Story) -> bool {
-    story_any(st, 0, &|s| {
-        s.text.chars().filter_map(var_index).any(|i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
-    })
+    story_any(st, 0, &|s| text_has_running(doc, s))
+}
+
+/// Does the story's own text contain a running-header variable instance, not counting its table
+/// cells, footnotes and endnotes?
+fn text_has_running(doc: &Document, st: &Story) -> bool {
+    st.text.chars().filter_map(var_index).any(|i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
 }
 
 /// Absolute page showing story byte `pos` of a composed story.
@@ -127,7 +131,9 @@ fn in_page_order(hits: Vec<Hit>) -> Vec<(usize, String)> {
 
 impl RunningIndex {
     /// Index the paragraphs / runs that running-header variables refer to. `get` composes a story
-    /// (normally through the cache); stories that themselves contain running headers are skipped.
+    /// (normally through the cache); stories whose own text contains running headers are skipped.
+    /// One that has them only in table cells or notes is indexed, so `get` must not build this
+    /// index again for it: its running headers have no value yet while the index is built.
     pub fn build(doc: &Document, get: &dyn Fn(StoryId) -> Arc<ComposedStory>) -> RunningIndex {
         let wanted: Vec<(String, bool)> = doc
             .text_variables
@@ -143,7 +149,7 @@ impl RunningIndex {
             return RunningIndex::default();
         }
         for (sid, st) in &doc.stories {
-            if has_running(doc, st) {
+            if text_has_running(doc, st) {
                 continue;
             }
             let para_hit = st.paras.iter().any(|f| wanted.iter().any(|(s, c)| !c && *s == f.style));
