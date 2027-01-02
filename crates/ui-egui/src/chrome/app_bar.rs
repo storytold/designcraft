@@ -471,7 +471,11 @@ mod framework {
                     let _ = app.run("window.deleteWorkspace", json!({"name": name}));
                 }
                 Ask::Command(id, params) => menus::activate(app, &id, &params),
-                Ask::Home => app.session_home(),
+                Ask::Home => {
+                    app.session_home();
+                    // The button was drawn before its click took effect.
+                    ui.ctx().request_repaint();
+                }
                 Ask::Share => app.status(crate::i18n::tr(&lang, "Export a PDF, IDML or package to share — no cloud account needed.")),
                 Ask::ShowAllMenuItems => app.ui.show_full_menus = true,
             }

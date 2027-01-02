@@ -134,7 +134,7 @@ impl Session {
         // document of its own: it stays, and the preview gets a tab of its own.
         let replace = shown.filter(|&i| self.docs.get(i).is_some_and(|d| !d.is_dirty() && d.path.is_none()));
         if replace.is_none() && shown.is_some() {
-            self.untitled += 1;
+            self.preview_became_document();
         }
         nd.title = str_param(p, "title").map(str::to_string).unwrap_or_else(|| self.next_untitled_title());
         let mut d = new_document(&nd);
@@ -162,6 +162,12 @@ impl Session {
         Ok(uid)
     }
 
+    /// The preview stays as a document of its own: it takes an Untitled number and counts as added.
+    fn preview_became_document(&mut self) {
+        self.untitled += 1;
+        self.documents_added += 1;
+    }
+
     /// The uid of New Document's preview document, while one is shown.
     pub fn new_document_preview(&self) -> Option<u64> {
         self.new_document_preview.map(|(uid, _)| uid)
@@ -176,7 +182,7 @@ impl Session {
         let i = self.docs.iter().position(|d| d.uid == uid)?;
         let d = self.docs.get(i)?;
         if d.is_dirty() || d.path.is_some() {
-            self.untitled += 1;
+            self.preview_became_document();
             return None;
         }
         let prev_uid = self.active().map(|d| d.uid);
@@ -205,7 +211,7 @@ impl Session {
         let i = self.docs.iter().position(|d| d.uid == uid && !d.is_dirty() && d.path.is_none())?;
         let prev_uid = self.active().map(|d| d.uid);
         self.new_document_preview = None;
-        self.untitled += 1;
+        self.preview_became_document();
         if let Some(d) = self.docs.get_mut(i) {
             d.history.undo.clear();
             d.history.redo.clear();

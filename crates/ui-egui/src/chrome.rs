@@ -59,7 +59,10 @@ impl DesignApp {
 
     /// Home stays when the document under it closes, and goes when Preferences › General turns it off.
     pub(crate) fn keep_home_open(&mut self) {
+        let preview = self.session.new_document_preview();
         let stays = match self.session.active() {
+            // New Document's preview is no opened document: when it goes, the Home asked for before it is back.
+            Some(document) if preview == Some(document.uid) => self.home_visible() || self.home_asked_without_document(),
             Some(_) => self.home_visible(),
             None => self.home_asked_without_document() && !self.session.prefs.show_home_screen,
         };

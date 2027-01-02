@@ -1838,3 +1838,39 @@ fn an_empty_window_follows_the_home_screen_preference() {
     run(&mut h, "file.close", serde_json::json!({}));
     assert!(shows_home(&h), "Home stays when the document under it closes");
 }
+
+/// New Document's preview is a document only once it is created.
+#[test]
+fn home_comes_back_when_a_new_document_preview_is_cancelled() {
+    type Harness = egui_kittest::Harness<'static, test_window::Window>;
+    let shows_home = |h: &Harness| h.query_by_label("Open sample magazine").is_some();
+    let ask_home_and_preview = |h: &mut Harness| {
+        let home = in_bar(h, "Home").center();
+        test_window::click_at(h, home);
+        h.run_steps(4);
+        assert!(shows_home(h));
+        h.state_mut().app.ui.dialog = Some(crate::dialogs::Dialog::new("newDocument", serde_json::json!({})));
+        h.run_steps(20);
+        assert!(h.state().app.session.new_document_preview().is_some());
+    };
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.session.prefs.show_home_screen = false;
+    app.ui.new_document_preview = true;
+    let mut h = test_window::open(app, vec2(1440.0, 900.0));
+    h.state_mut().app.run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(4);
+
+    ask_home_and_preview(&mut h);
+    let close = h.get_by_label("Close").rect().center();
+    test_window::click_at(&mut h, close);
+    h.run_steps(4);
+    assert!(h.state().app.session.active().is_none());
+    assert!(shows_home(&h), "no document was opened");
+
+    ask_home_and_preview(&mut h);
+    crate::dialogs::confirm(&mut h.state_mut().app).unwrap();
+    h.state_mut().app.run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!shows_home(&h), "a document was created, and closed before the next frame");
+}
