@@ -19,7 +19,7 @@ fn close_list(list: &mut Option<&str>, out: &mut String) {
 }
 
 /// Closes the open preformatted block and list, if any.
-fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, bool)>, out: &mut String) {
+fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, String)>, out: &mut String) {
     if pre.take().is_some() {
         out.push_str("</pre>\n");
     }
@@ -28,10 +28,10 @@ fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, bool)>, out: 
 
 /// Nesting limit for stories inside stories (table cells, footnotes, tables in cells), so a deeply
 /// nested or cyclic document can't recurse without bound.
-const MAX_DEPTH: usize = 8;
+pub(crate) const MAX_DEPTH: usize = 8;
 
 /// The table anchored in `pf` if its anchor run is visible (neither hidden nor deleted).
-fn visible_table<'a>(
+pub(crate) fn visible_table<'a>(
     doc: &Document,
     st: &'a Story,
     pf: &story::ParaFormat,
@@ -93,6 +93,21 @@ fn list_form<'l>(tag: &str, list_type: ListType, label: Option<&'l str>) -> (Opt
     (list_tag, as_text, number)
 }
 
+/// [`list_form`] for a paragraph in `style` showing `label`, and the element it is written as: an
+/// untagged paragraph with a label is a list item.
+pub(crate) fn para_form<'t, 'l>(
+    styles: &Styles,
+    style: &str,
+    tag: &'t str,
+    list_type: ListType,
+    label: Option<&'l str>,
+) -> (&'t str, Option<&'static str>, Option<&'l str>, Option<u32>) {
+    let untagged = styles.export_tag(style, false).is_none_or(|e| e.tag.is_empty());
+    let tag = if untagged && label.is_some() { "li" } else { tag };
+    let (list_tag, as_text, number) = list_form(tag, list_type, label);
+    (tag, list_tag, as_text, number)
+}
+
 /// Writes stories with their tables and notes, numbering notes across the stories of one export.
 pub(crate) struct StoryWriter<'a, 'f> {
     doc: &'a Document,
@@ -122,6 +137,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     heading_ids: Option<String>,
     /// Where EPUB content files start (see [`starts_chapter`]).
     pub(crate) split: EpubSplit,
+    /// The language the text is mostly in (EPUB only): text in another one is marked.
+    pub(crate) text_lang: Option<String>,
     /// Per story (by address): the byte offsets of its footnote and endnote references, so a note's
     /// index is a search, not a count over the text before it.
     note_refs: std::collections::HashMap<usize, (Vec<usize>, Vec<usize>)>,
@@ -155,6 +172,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             no_alt: Vec::new(),
             heading_ids: None,
             split: doc.settings.epub_split.clone(),
+            text_lang: None,
             note_refs: std::collections::HashMap::new(),
             generated_bytes: MAX_GENERATED_BYTES,
             targets: XrefTargets::new(doc),
@@ -172,6 +190,15 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         });
         let list = if endnote { end } else { foot };
         list.partition_point(|&p| p < pos)
+    }
+
+    /// `lang` attributes for text in `language` inside an element in `outer` (a tag); none when
+    /// they agree, or the language is unknown.
+    fn lang_attr(&self, language: &str, outer: Option<&str>) -> String {
+        match (outer, designcraft_doc::language_tag(language)) {
+            (Some(outer), Some(tag)) if tag != outer => format!(" lang=\"{tag}\" xml:lang=\"{tag}\""),
+            _ => String::new(),
+        }
     }
 
     fn epub_type(&self, t: &str) -> String {
@@ -200,7 +227,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let doc = self.doc;
         let mut lead = lead;
         let mut list: Option<&str> = None;
-        let mut pre: Option<(String, bool)> = None;
+        let mut pre: Option<(String, String)> = None;
         let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> = st.runs().collect();
         let ranges = st.para_ranges();
         let mut labels = ListLabels::new(doc, st, &ranges);
@@ -238,21 +265,25 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 // Export Tagging: the style's element and class.
                 let (tag, class) = export_mapping(&doc.styles, &pf.style, false, &self.pc);
                 let label = label.map(|l| within(l, &mut self.generated_bytes)).filter(|l| !l.is_empty());
-                let untagged = doc.styles.export_tag(&pf.style, false).is_none_or(|e| e.tag.is_empty());
-                let tag = if untagged && label.is_some() { "li" } else { tag };
                 let props = doc.styles.resolve_para(pf).0;
+                let (tag, list_tag, as_text, number) = para_form(&doc.styles, &pf.style, tag, props.list_type, label.as_deref());
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
+                // A caption is inside its table's element and inherits its direction.
+                let inherited = match cap_table {
+                    Some(tid) => st.tables.get(&tid).is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft),
+                    None => self.rtl_context,
+                };
+                let attrs = format!("{}{}", dir_attr(rtl, inherited), self.lang_attr(&base.language, self.text_lang.as_deref()));
                 // Chapter files start only at top-level paragraphs, after any open list or
                 // preformatted block is closed, so each file stays balanced.
                 if depth == 0 && !in_caption && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
                     close_blocks(&mut list, &mut pre, out);
                     out.push_str(CHAPTER_MARK);
                 }
-                let continues_pre = tag == "pre" && pre.as_ref() == Some(&(class.clone(), rtl));
+                let continues_pre = tag == "pre" && pre.as_ref() == Some(&(class.clone(), attrs.clone()));
                 if !continues_pre && pre.take().is_some() {
                     out.push_str("</pre>\n");
                 }
-                let (list_tag, as_text, number) = list_form(tag, props.list_type, label.as_deref());
                 if list != list_tag {
                     close_list(&mut list, out);
                     if let Some(l) = list_tag {
@@ -276,12 +307,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         }
                         next_value = n.saturating_add(1);
                     }
-                    // A caption is inside its table's element and inherits its direction.
-                    let inherited = match cap_table {
-                        Some(tid) => st.tables.get(&tid).is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft),
-                        None => self.rtl_context,
-                    };
-                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}{value}>", xml_attr(&class), dir_attr(rtl, inherited));
+                    let _ = write!(out, "<{tag}{id} class=\"{}\"{attrs}{value}>", xml_attr(&class));
                 }
                 out.push_str(lead);
                 if let Some(l) = as_text {
@@ -297,7 +323,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 }
                 if tag == "pre" {
                     // Closed when the next paragraph isn't a line of the same block.
-                    pre = Some((class, rtl));
+                    pre = Some((class, attrs));
                 } else {
                     let _ = writeln!(out, "</{tag}>");
                 }
@@ -404,10 +430,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             };
             let style = override_css(doc, &f.style, &f.over);
             let style_attr = if style.is_empty() { String::new() } else { format!(" style=\"{}\"", xml_attr(&style)) };
-            if cls.is_empty() && style_attr.is_empty() {
+            let outer = self.text_lang.as_deref().map(|root| designcraft_doc::language_tag(&base.language).unwrap_or(root));
+            let lang = self.lang_attr(&doc.styles.resolve_char(base, f).language, outer);
+            if cls.is_empty() && style_attr.is_empty() && lang.is_empty() {
                 out.push_str(&t);
             } else {
-                let _ = write!(out, "<{ctag}{cls}{style_attr}>{t}</{ctag}>");
+                let _ = write!(out, "<{ctag}{cls}{style_attr}{lang}>{t}</{ctag}>");
             }
         }
     }
@@ -589,21 +617,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             let _ = writeln!(out, "<{group}>");
             for r in rows.clone() {
                 out.push_str("<tr>");
-                for c in 0..nc {
-                    let i = r * nc + c;
-                    if covered.get(i).copied().unwrap_or(true) {
-                        continue;
-                    }
-                    let Some(cell) = t.cells.get(i) else { continue };
-                    let rs = (cell.row_span.max(1) as usize).min(rows.end - r);
-                    let cs = (cell.col_span.max(1) as usize).min(nc - c);
-                    for rr in r..r + rs {
-                        for cc in c..c + cs {
-                            if let Some(slot) = covered.get_mut(rr * nc + cc) {
-                                *slot = true;
-                            }
-                        }
-                    }
+                visit_row(t, &mut covered, r, rows.end, |c, text, spans| {
                     let tag = if head {
                         ("th", Some("col"))
                     } else if row_header(c) {
@@ -612,9 +626,9 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         ("td", None)
                     };
                     // The cell's named lists number on from the host story's.
-                    self.cell_lists = cell_lists.get(i).cloned().flatten();
-                    self.table_cell(&cell.text, tag, (rs, cs), depth, out);
-                }
+                    self.cell_lists = cell_lists.get(r * nc + c).cloned().flatten();
+                    self.table_cell(text, tag, spans, depth, out);
+                });
                 out.push_str("</tr>\n");
             }
             let _ = writeln!(out, "</{group}>");
@@ -651,25 +665,28 @@ fn dir_attr(rtl: bool, inherited: bool) -> &'static str {
     }
 }
 
-/// Run text with variables replaced by their values; `left` is what the export may still write
-/// of them (a value that doesn't fit is left out).
+/// `raw` with variables replaced by their values; `left` is what the export may still write of
+/// them (a value that doesn't fit is left out).
+pub(crate) fn expand_variables(doc: &Document, raw: &str, left: &mut usize) -> String {
+    raw.chars()
+        .map(|c| match designcraft_doc::vars::var_index(c) {
+            Some(i) => {
+                let v = doc.variable_value(i, None).unwrap_or_default();
+                if v.len() > *left {
+                    return String::new();
+                }
+                *left -= v.len();
+                v
+            }
+            None => c.to_string(),
+        })
+        .collect()
+}
+
+/// Run text with variables replaced by their values (see [`expand_variables`]).
 fn run_text(doc: &Document, raw: &str, left: &mut usize) -> String {
     if raw.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-        let sub: String = raw
-            .chars()
-            .map(|c| match designcraft_doc::vars::var_index(c) {
-                Some(i) => {
-                    let v = doc.variable_value(i, None).unwrap_or_default();
-                    if v.len() > *left {
-                        return String::new();
-                    }
-                    *left -= v.len();
-                    v
-                }
-                None => c.to_string(),
-            })
-            .collect();
-        story_markup(&sub)
+        story_markup(&expand_variables(doc, raw, left))
     } else {
         story_markup(raw)
     }
@@ -743,12 +760,13 @@ pub(crate) fn collect_story_assets(doc: &Document, st: &Story, depth: usize, out
         if let Some(t) = table
             && depth < MAX_DEPTH
         {
-            collect_table_assets(doc, t, depth + 1, out);
+            visit_table_cells(t, |_, text| collect_story_assets(doc, text, depth + 1, out));
         }
     }
 }
 
-fn collect_table_assets(doc: &Document, t: &Table, depth: usize, out: &mut BTreeSet<AssetId>) {
+/// Visit only cells written to XHTML, in reading order, each with its index in `t.cells`.
+pub(crate) fn visit_table_cells(t: &Table, mut visit: impl FnMut(usize, &Story)) {
     let (nr, nc) = (t.nrows(), t.ncols());
     if nr.checked_mul(nc) != Some(t.cells.len()) {
         return;
@@ -758,23 +776,29 @@ fn collect_table_assets(doc: &Document, t: &Table, depth: usize, out: &mut BTree
     let mut covered = vec![false; t.cells.len()];
     for rows in [0..h, h..body_end, body_end..nr] {
         for r in rows.clone() {
-            for c in 0..nc {
-                let i = r * nc + c;
-                if covered.get(i).copied().unwrap_or(true) {
-                    continue;
+            visit_row(t, &mut covered, r, rows.end, |c, text, _| visit(r * nc + c, text));
+        }
+    }
+}
+
+/// A span cannot cover cells beyond its row group (head, body or foot).
+fn visit_row(t: &Table, covered: &mut [bool], r: usize, end: usize, mut visit: impl FnMut(usize, &Story, (usize, usize))) {
+    let nc = t.ncols();
+    for c in 0..nc {
+        let i = r * nc + c;
+        if covered.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let Some(cell) = t.cells.get(i) else { continue };
+        let rs = (cell.row_span.max(1) as usize).min(end - r);
+        let cs = (cell.col_span.max(1) as usize).min(nc - c);
+        for rr in r..r + rs {
+            for cc in c..c + cs {
+                if let Some(slot) = covered.get_mut(rr * nc + cc) {
+                    *slot = true;
                 }
-                let Some(cell) = t.cells.get(i) else { continue };
-                let rs = (cell.row_span.max(1) as usize).min(rows.end.saturating_sub(r));
-                let cs = (cell.col_span.max(1) as usize).min(nc.saturating_sub(c));
-                for rr in r..r.saturating_add(rs) {
-                    for cc in c..c.saturating_add(cs) {
-                        if let Some(slot) = covered.get_mut(rr * nc + cc) {
-                            *slot = true;
-                        }
-                    }
-                }
-                collect_story_assets(doc, &cell.text, depth, out);
             }
         }
+        visit(c, &cell.text, (rs, cs));
     }
 }

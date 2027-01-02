@@ -51,6 +51,10 @@ pub fn visit_cell_list_paras(doc: &Document, table: &Table, visit: &mut dyn FnMu
 
 fn visit_table_list_paras(doc: &Document, table: &Table, depth: usize, visit: &mut dyn FnMut(usize, &ParaProps)) {
     let (nr, nc) = (table.nrows(), table.ncols());
+    // A malformed table is left out of exports; `owners` expects a full grid.
+    if nr.checked_mul(nc) != Some(table.cells.len()) {
+        return;
+    }
     let owners = table.owners();
     for i in 0..nr * nc {
         if owners.get(i).copied() != Some((i / nc, i % nc)) {
