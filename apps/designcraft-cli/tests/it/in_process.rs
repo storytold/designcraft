@@ -173,6 +173,26 @@ fn perf_and_bench_report_budgets() {
     assert_eq!(code, 1, "{err}");
 }
 
+/// The keystroke rows type into the middle of the story: past its first run, between multi-byte characters (#4756).
+#[test]
+fn bench_types_into_a_story_of_several_runs_and_multi_byte_text() {
+    let dir = Dir::new("bench-runs");
+    let doc = dir.file("k.designcraft");
+    let script = dir.file("k.dcs");
+    let lines = [
+        r#"file.new {"preset": "Letter"}"#,
+        r#"frame.create {"rect": [72, 72, 400, 300], "content": "text", "text": "AB 지속가능경영 보고서 위원회 활동", "caret": true}"#,
+        r#"text.select {"story": "$1.story", "anchor": 0, "focus": 2}"#,
+        r#"type.char {"attrs": {"size": 18}}"#,
+    ];
+    std::fs::write(&script, lines.join("\n")).unwrap();
+    let (code, _, err) = run(&["script", &script, "--save", &doc]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&["bench", &doc, "--runs", "3"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("keystroke"), "{out}");
+}
+
 #[test]
 fn validate_pdf_reports_json_and_refuses_what_is_not_a_pdf() {
     let dir = Dir::new("pdf");
