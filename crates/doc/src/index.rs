@@ -45,6 +45,9 @@ pub struct IndexRef {
     pub range: IndexRange,
 }
 
+/// The paragraph styles Generate Index makes and gives the index's lines.
+pub const INDEX_STYLES: [&str; 6] = ["Index Title", "Index Section Head", "Index Level 1", "Index Level 2", "Index Level 3", "Index Level 4"];
+
 /// Generate Index options (kept for regeneration).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -61,6 +64,20 @@ pub struct IndexSpec {
     pub page_range: String,
     pub between_entries: String,
     pub before_cross_ref: String,
+    /// The document's style for each of [`INDEX_STYLES`] when it isn't that one: it was renamed or replaced.
+    #[serde(skip_serializing_if = "no_styles")]
+    pub styles: [Option<String>; 6],
+}
+
+fn no_styles(styles: &[Option<String>; 6]) -> bool {
+    styles.iter().all(Option::is_none)
+}
+
+impl IndexSpec {
+    /// The document's style for `made`, one of [`INDEX_STYLES`].
+    pub fn style_for<'a>(&'a self, made: &'a str) -> &'a str {
+        INDEX_STYLES.iter().position(|n| *n == made).and_then(|i| self.styles[i].as_deref()).unwrap_or(made)
+    }
 }
 
 impl Default for IndexSpec {
@@ -75,6 +92,7 @@ impl Default for IndexSpec {
             page_range: "\u{2013}".into(),
             between_entries: "; ".into(),
             before_cross_ref: ". ".into(),
+            styles: Default::default(),
         }
     }
 }
@@ -119,7 +137,7 @@ fn record_ref(n: &mut Node, res: &Resolved) {
     }
 }
 
-/// The index as paragraphs `(style, text)`; `page_name` formats an absolute page.
+/// The index as paragraphs `(one of INDEX_STYLES, text)`; `page_name` formats an absolute page.
 pub fn build(spec: &IndexSpec, refs: &[Resolved], page_name: &dyn Fn(usize) -> String) -> Vec<(String, String)> {
     let mut root: BTreeMap<String, Node> = BTreeMap::new();
     for res in refs {
