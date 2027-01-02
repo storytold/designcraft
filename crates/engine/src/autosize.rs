@@ -4,16 +4,18 @@
 //! a file leaves frames at the sizes it gives them: those were fitted to the document's own fonts,
 //! and a substitute font would otherwise move frames around text nobody edited. It measures each auto-size frame whose story, styles or own item changed,
 //! with the frame opened to [`MAX_SIDE`], and resizes it in its inner space around its reference
-//! point, so that point stays put in spread space whatever the frame's transform.
+//! point, so that point stays put in spread space whatever the frame's transform. Where the frame's
+//! own shape, text wrap or footnotes also decide where its lines go, the size is checked by
+//! composing the resized frame, and grown until its text shows ([`Trial`]).
 //!
 //! Scope: an unthreaded frame or the last frame of a thread. Vertical (Japanese) frames and type
 //! on a path are left as they are.
 
 use std::sync::Arc;
 
-use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, compose, frame_specs};
+use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, compose, compose_story, frame_specs, wrap};
 use designcraft_doc::{AutoSize, Document, Item, ItemId, StoryId};
-use designcraft_geom::{Affine, Rect, shapes};
+use designcraft_geom::{Affine, PathData, Rect, shapes};
 
 /// Auto-size reference points, row-major from top-left (`TextFrameOptions::auto_size_ref`).
 pub const REFERENCES: [&str; 9] =
@@ -25,6 +27,9 @@ pub const MAX_SIDE: f64 = 10_000.0;
 pub(crate) const EPS: f64 = 0.01;
 /// Bisection steps for multi-column and proportional fitting.
 const STEPS: usize = 24;
+/// Most doublings of a measured size in search of one that shows all the text; enough to take a
+/// one-point side past [`MAX_SIDE`].
+const DOUBLINGS: usize = 14;
 
 /// Resize the auto-size frames of `d` that `before` (the document before the edit) had with other
 /// text, styles or geometry; every auto-size frame when `before` is `None`. Returns whether any
@@ -96,11 +101,93 @@ pub fn candidates(d: &Document, before: Option<&Document>) -> Vec<(ItemId, Story
 }
 
 /// What one composition of the frame says: the text height from the area top, the width the
-/// longest line needs, and whether all of the story fits.
+/// longest line needs, its lines, and whether all of the story fits.
 struct Measure {
     height: f64,
     width: f64,
+    lines: usize,
     fits: bool,
+}
+
+/// The sides a frame that is still too small for its text grows along.
+#[derive(Clone, Copy)]
+struct Sides {
+    width: bool,
+    height: bool,
+}
+
+/// A copy of the document to try sizes of one frame in. [`fitted`] measures text in an open
+/// rectangle; the text of a frame with a shape of its own (an ellipse, rounded corners), beside
+/// text wrap or above footnotes also depends on the size the frame ends up with.
+struct Trial {
+    doc: Document,
+    frame: ItemId,
+    story: StoryId,
+    /// The frame's path before any trial: a trial without height would flatten its shape.
+    path: PathData,
+}
+
+impl Trial {
+    fn set(&mut self, to: Rect) {
+        if let Some(it) = self.doc.item_mut(self.frame) {
+            it.path = self.path.clone();
+        }
+        resize(&mut self.doc, self.frame, to);
+    }
+
+    /// Whether the frame at `to` can set its text differently from an open rectangle as wide: by its
+    /// shape, text wrap, or footnotes at its foot.
+    fn is_needed(&mut self, to: Rect) -> bool {
+        self.set(to);
+        self.doc.story(self.story).is_some_and(|st| !st.notes.is_empty() || wrap::has_wrapping_objects(st))
+            || !wrap::neighbours(&self.doc, self.story).is_empty()
+            || frame_specs(&self.doc, self.story).iter().any(|s| s.id == self.frame && (s.outline.is_some() || !s.exclusions.is_empty()))
+    }
+
+    /// Whether all of the story's text shows with the frame at `to`, set in at most `max_lines`.
+    fn shows_text(&mut self, to: Rect, max_lines: usize) -> bool {
+        self.set(to);
+        let cs = compose_story(&self.doc, self.story, &ComposeOptions::default());
+        let (Some(item), Some(ft)) = (self.doc.item(self.frame), cs.frame(self.frame)) else { return false };
+        // One column keeps the last line's descenders inside, as the measured height does.
+        let descends = ft.columns.len() <= 1 && !ft.lines.is_empty() && ft.content_height > item.text_area().height() + EPS;
+        !cs.is_overset() && !descends && ft.lines.len() <= max_lines
+    }
+
+    /// The smallest size, `size` grown along `sides`, that shows all the text in at most
+    /// `max_lines`; None when none up to [`MAX_SIDE`] does. `place` gives the bounds of a size.
+    fn grown(&mut self, size: (f64, f64), sides: Sides, max_lines: usize, place: &impl Fn(f64, f64) -> Rect) -> Option<(f64, f64)> {
+        // A side without length has nothing to double.
+        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
+        let at = |k: f64| (if sides.width { w * k } else { size.0 }, if sides.height { h * k } else { size.1 });
+        let longest = (if sides.width { w } else { 0.0 }).max(if sides.height { h } else { 0.0 });
+        let most = (MAX_SIDE / longest.max(1.0)).max(1.0);
+        let mut shows = |k: f64| {
+            let (w, h) = at(k);
+            self.shows_text(place(w, h), max_lines)
+        };
+        let (mut lo, mut hi) = (1.0, 1.0);
+        let mut found = false;
+        for _ in 0..DOUBLINGS {
+            hi = (hi * 2.0_f64).min(most);
+            found = shows(hi);
+            if found || hi >= most {
+                break;
+            }
+            lo = hi;
+        }
+        if !found {
+            return None;
+        }
+        for _ in 0..STEPS {
+            if (hi - lo) * longest < EPS {
+                break;
+            }
+            let mid = (lo + hi) / 2.0;
+            if shows(mid) { hi = mid } else { lo = mid }
+        }
+        Some(at(hi))
+    }
 }
 
 /// The frame's new inner bounds, if auto-size applies and they differ from the current ones.
@@ -121,18 +208,22 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         return None;
     }
     let inset = o.inset.map(|v| if v.is_finite() { v.clamp(0.0, MAX_SIDE) } else { 0.0 });
-    let (pad_w, pad_h) = (inset[1] + inset[3], inset[0] + inset[2]);
+    // The text area starts inside the part of a visible stroke that lies in the frame.
+    let stroke = 2.0 * item.stroke_inside().clamp(0.0, MAX_SIDE);
+    let (pad_w, pad_h) = (inset[1] + inset[3] + stroke, inset[0] + inset[2] + stroke);
     let specs = frame_specs(d, sid);
     let idx = specs.iter().position(|s| s.id == fid)?;
     let columns = o.columns.max(1);
     let gutter = if o.gutter.is_finite() { o.gutter.clamp(0.0, MAX_SIDE) } else { 0.0 };
-    // Compose with the frame's text area set to `aw` × `ah`.
+    // Compose with the frame's text area set to `aw` × `ah`, a rectangle whatever the frame's shape:
+    // the outline is that of the size the frame has now, and would hold the text to it.
     let measure = |aw: f64, ah: f64| -> Option<Measure> {
         let mut specs: Vec<FrameSpec> = specs.clone();
         let s = specs.get_mut(idx)?;
         let a = s.area;
         let area = Rect::new(a.x0, a.y0, a.x0 + aw.clamp(0.0, MAX_SIDE), a.y0 + ah.clamp(0.0, MAX_SIDE));
         s.area = area;
+        s.outline = None;
         let cs: ComposedStory = compose(d, story, &specs, &ComposeOptions::default());
         let ft = cs.frame(fid)?;
         let width = ft
@@ -156,7 +247,7 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
             .fold(0.0, f64::max);
         let width = columns as f64 * width + (columns - 1) as f64 * gutter;
         let height = if ft.lines.is_empty() { 0.0 } else { ft.content_height };
-        Some(Measure { height, width, fits: cs.overset_at.is_none() })
+        Some(Measure { height, width, lines: ft.lines.len(), fits: cs.overset_at.is_none() })
     };
     // Height of the text set `aw` wide (a multi-column frame by bisection: its text spreads over the
     // columns).
@@ -227,9 +318,6 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         return None;
     }
     let (nw, nh) = (nw.clamp(0.0, MAX_SIDE), nh.clamp(0.0, MAX_SIDE));
-    if (nw - w).abs() < EPS && (nh - h).abs() < EPS {
-        return None;
-    }
     // The reference point (row-major from top-left) stays where it is.
     let at = |lo: f64, size: f64, new: f64, k: u8| match k {
         0 => lo,
@@ -237,9 +325,29 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         _ => lo + size - new,
     };
     let rp = o.auto_size_ref.min(8);
-    let x0 = at(r.x0, w, nw, rp % 3);
-    let y0 = at(r.y0, h, nh, rp / 3);
-    Some(Rect::new(x0, y0, x0 + nw, y0 + nh))
+    let place = |nw: f64, nh: f64| {
+        let (x0, y0) = (at(r.x0, w, nw, rp % 3), at(r.y0, h, nh, rp / 3));
+        Rect::new(x0, y0, x0 + nw, y0 + nh)
+    };
+    let mut trial = Trial { doc: d.clone(), frame: fid, story: sid, path: item.path.clone() };
+    let (nw, nh) = if trial.is_needed(place(nw, nh)) {
+        // Lines fitted to their unbroken width stay unbroken in the shape too, where a size allows it.
+        let unbroken = o.auto_size == AutoSize::WidthOnly || (nlb && grows_w);
+        let sides = Sides { width: grows_w && (unbroken || o.auto_size == AutoSize::HeightAndWidthProportionally), height: grows_h };
+        let open = measure(if unbroken { MAX_SIDE } else { nw - pad_w }, MAX_SIDE)?;
+        let limits = [unbroken.then_some(open.lines), Some(usize::MAX)];
+        // Text an open frame cannot show either (a break to the next frame) needs no search.
+        let grown = limits.into_iter().flatten().filter(|_| open.fits).find_map(|max_lines| {
+            if trial.shows_text(place(nw, nh), max_lines) { Some((nw, nh)) } else { trial.grown((nw, nh), sides, max_lines, &place) }
+        });
+        grown.unwrap_or((nw, nh))
+    } else {
+        (nw, nh)
+    };
+    if (nw - w).abs() < EPS && (nh - h).abs() < EPS {
+        return None;
+    }
+    Some(place(nw, nh))
 }
 
 /// Give frame `fid` the inner bounds `to` (its path scaled into them).

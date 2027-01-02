@@ -263,3 +263,153 @@ fn fit_frame_to_content_leaves_an_auto_size_frame_as_auto_size_set_it() {
     s.execute("object.fit", &json!({"ids": [id.0], "mode": "fitFrameToContent"})).unwrap();
     assert_eq!(bounds(&s, id), fitted);
 }
+
+/// Mixed right-to-left and left-to-right paragraphs, as in the report of #5204.
+const MIXED: &str = "مرحبا بكم في المكتبة العامة اليوم.\nWelcome to the public library, open every day until late.\n\
+                     يمكنك استعارة ثلاثة كتب with one library card في كل زيارة.\nPlease return the books on time.";
+
+/// A frame holding `text` whose shape or stroke `style` sets, without auto-size: (frame, story).
+fn styled_frame(s: &mut Session, text: &str, (command, style): (&str, Value)) -> (ItemId, StoryId) {
+    let shape = if command == "ellipse" { "ellipse" } else { "rectangle" };
+    let rect = [50.0, 50.0, 300.0, 90.0];
+    let r = s.execute("frame.create", &json!({"rect": rect, "shape": shape, "content": "text", "text": text})).unwrap();
+    let id = r["id"].as_u64().unwrap();
+    if command != "ellipse" {
+        let mut p = style;
+        p["ids"] = json!([id]);
+        s.execute(command, &p).unwrap();
+    }
+    (ItemId(id), StoryId(r["story"].as_u64().unwrap()))
+}
+
+fn styles() -> [(&'static str, Value); 4] {
+    [
+        ("object.cornerOptions", json!({"shape": "rounded", "size": 8})),
+        ("object.cornerOptions", json!({"shape": "bevel", "size": 20})),
+        ("ellipse", json!({})),
+        ("object.stroke", json!({"swatch": "[Black]", "weight": 30, "align": "inside"})),
+    ]
+}
+
+fn auto_size(s: &mut Session, id: ItemId, mode: &str) {
+    s.execute("object.textFrameOptions", &json!({"ids": [id.0], "autoSize": mode, "autoSizeReference": "topLeft"})).unwrap();
+}
+
+/// A frame with a shape or a stroke of its own was measured inside the shape it had, so a frame
+/// too short for its text shrank to the lines it already showed (#5204).
+#[test]
+fn height_only_grows_a_shaped_or_stroked_frame_until_its_text_shows() {
+    for style in styles() {
+        for text in [LONG, MIXED] {
+            let mut s = session();
+            let (id, sid) = styled_frame(&mut s, text, style.clone());
+            let before = bounds(&s, id);
+            assert!(overset(&s, sid), "{style:?}: the fixture frame is too short");
+            auto_size(&mut s, id, "heightOnly");
+            let b = bounds(&s, id);
+            assert!(!overset(&s, sid) && b.height() > before.height(), "{style:?}: {b:?}");
+            assert!((b.y0 - before.y0).abs() < 1e-6 && (b.width() - before.width()).abs() < 1e-6, "{style:?}: {b:?}");
+            // No taller than the text needs: with a little less height it no longer all shows.
+            s.edit(|d, _| {
+                d.item_mut(id).unwrap().text_frame_mut().unwrap().options.auto_size = AutoSize::Off;
+                crate::autosize::resize(d, id, Rect::new(b.x0, b.y0, b.x1, b.y1 - 12.0));
+                Ok(())
+            })
+            .unwrap();
+            assert!(overset(&s, sid), "{style:?}: {b:?} is taller than its text");
+        }
+    }
+}
+
+/// Auto-size and Fit Frame to Content show the same text in a frame of about the same height.
+#[test]
+fn height_only_agrees_with_fit_frame_to_content_on_rounded_corners() {
+    let height = |fit: bool| {
+        let mut s = session();
+        let (id, sid) = styled_frame(&mut s, MIXED, styles()[0].clone());
+        if fit {
+            s.execute("object.fit", &json!({"ids": [id.0], "mode": "fitFrameToContent", "axis": "height"})).unwrap();
+        } else {
+            auto_size(&mut s, id, "heightOnly");
+        }
+        assert!(!overset(&s, sid));
+        let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default());
+        (bounds(&s, id).height(), cs.line_count(), cs.frames[0].lines.iter().map(|l| l.descent).fold(0.0, f64::max))
+    };
+    let ((auto, auto_lines, descent), (fit, fit_lines, _)) = (height(false), height(true));
+    assert_eq!(auto_lines, fit_lines);
+    // Auto-size keeps the last line's descenders inside, Fit Frame to Content may end at its baseline.
+    assert!(auto >= fit - 0.1 && auto <= fit + descent + 0.1, "{auto} vs {fit}");
+}
+
+#[test]
+fn the_other_auto_size_modes_show_the_text_of_a_shaped_frame() {
+    for style in styles() {
+        for (mode, no_line_breaks) in [
+            ("widthOnly", true),
+            ("heightAndWidth", false),
+            ("heightAndWidth", true),
+            ("heightAndWidthProportionally", false),
+            ("heightAndWidthProportionally", true),
+        ] {
+            let mut s = session();
+            let (id, sid) = styled_frame(&mut s, "A headline of words", style.clone());
+            s.execute("object.textFrameOptions", &json!({"ids": [id.0], "noLineBreaks": no_line_breaks})).unwrap();
+            if mode == "widthOnly" {
+                // Room for one line in the height this mode keeps.
+                s.edit(|d, _| Ok(crate::autosize::resize(d, id, Rect::new(50.0, 50.0, 300.0, 140.0)))).unwrap();
+            }
+            auto_size(&mut s, id, mode);
+            let (b, context) = (bounds(&s, id), format!("{mode} {no_line_breaks} {style:?}"));
+            assert!(!overset(&s, sid), "{context}: {b:?}");
+            assert!(b.width() < 1000.0 && b.height() < 1000.0, "{context}: {b:?} is far larger than its text");
+            if no_line_breaks {
+                let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default());
+                assert_eq!(cs.line_count(), 1, "{context}: {b:?}");
+            }
+        }
+    }
+}
+
+/// Wrap around an object under the frame is where the frame ends up, not where it was.
+#[test]
+fn height_only_grows_from_its_centre_past_an_object_that_wraps_its_text() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [50.0, 50.0, 200.0, 90.0], json!({"autoSizeReference": "center"}));
+    s.execute("text.insert", &json!({"text": format!("{LONG} {LONG}")})).unwrap();
+    let wrap = s.execute("frame.create", &json!({"rect": [50.0, 95.0, 200.0, 180.0], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.textWrap", &json!({"mode": "boundingBox", "ids": [wrap]})).unwrap();
+    s.execute("object.textFrameOptions", &json!({"ids": [id.0], "autoSize": "heightOnly"})).unwrap();
+    assert!(!overset(&s, sid), "{:?}", bounds(&s, id));
+}
+
+#[test]
+fn height_only_leaves_room_for_the_footnotes_under_the_text() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [36.0, 36.0, 186.0, 56.0], json!({"autoSize": "heightOnly", "autoSizeReference": "topLeft"}));
+    s.execute("text.insert", &json!({"text": LONG})).unwrap();
+    let without = bounds(&s, id).height();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "A note."})).unwrap();
+    assert!(bounds(&s, id).height() > without && !overset(&s, sid), "{:?}", bounds(&s, id));
+}
+
+#[test]
+fn a_rounded_frame_follows_its_text_and_undo_restores_it() {
+    let mut s = session();
+    let (id, sid) = styled_frame(&mut s, LONG, styles()[0].clone());
+    let before = bounds(&s, id);
+    auto_size(&mut s, id, "heightOnly");
+    let fitted = bounds(&s, id);
+    let end = LONG.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": end, "focus": end})).unwrap();
+    s.execute("text.insert", &json!({"text": format!("\n{LONG}")})).unwrap();
+    assert!(bounds(&s, id).height() > fitted.height() + 20.0 && !overset(&s, sid));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(bounds(&s, id), fitted);
+    clear(&mut s, sid);
+    assert!(bounds(&s, id).height() < fitted.height() - 20.0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(bounds(&s, id), before);
+}
