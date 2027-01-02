@@ -19400,3 +19400,182 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
     assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
 }
+
+#[test]
+fn a_tracked_deleted_paragraph_after_a_kept_split_table_preserves_layout() {
+    // Mirrors #4963: four threaded frames (50 pt, 70 pt, 70 pt, 70 pt) at default 12 pt type,
+    // Para0, Para1 (Keep with Next 1), a 5-row 20 pt table (Keep with Next 1), and 0..=2
+    // tracked-deleted paragraphs after the table, with either an empty trailing paragraph or
+    // visible text following.
+    for trailing in ["", "After"] {
+        let layout = |deleted_after: usize| {
+            let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+            let lid = d.default_layer();
+            let (f0, sid) =
+                d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 60.0, 372.0, 110.0), lid, "Para0\nPara1", ParaFormat::default()).unwrap();
+            let mut prev = f0;
+            let mut ids = vec![f0];
+            for k in 1..4 {
+                let y0 = 60.0 + 100.0 * k as f64;
+                let (fi, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, y0, 372.0, y0 + 70.0), lid, "", ParaFormat::default()).unwrap();
+                d.thread(prev, fi).unwrap();
+                prev = fi;
+                ids.push(fi);
+            }
+            let mut table = designcraft_doc::Table::new(77, 5, 1, 0, 0, 300.0);
+            for row in &mut table.rows {
+                row.mode = designcraft_doc::RowHeightMode::Exactly;
+                row.height = 20.0;
+            }
+            let table_pi = {
+                let st = d.story_mut(sid).unwrap();
+                let end = st.len();
+                st.insert_table(end, table);
+                let tpi = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+                st.paras[tpi - 1].para.keep_with_next = Some(1);
+                st.paras[tpi].para.keep_with_next = Some(1);
+                for k in 0..deleted_after {
+                    let at = st.len();
+                    let label = format!("Gone{k}\n");
+                    st.insert(at, &label);
+                    st.format_chars(at..at + label.len(), |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+                    let del_pi = tpi + 1 + k;
+                    st.paras[del_pi].para.keep_with_next = Some(2);
+                    st.paras[del_pi].para.start_paragraph = Some(StartParagraph::NextFrame);
+                }
+                if !trailing.is_empty() {
+                    let at = st.len();
+                    st.insert(at, trailing);
+                    st.format_chars(at..at + trailing.len(), |f| f.over.change = None);
+                }
+                tpi
+            };
+            d.check().unwrap();
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(!cs.is_overset());
+            let heading = frames_of_para(&cs, table_pi - 1);
+            let frags: Vec<(usize, usize)> =
+                cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t.rows.len()))).collect();
+            let tail = frames_of_para(&cs, table_pi + 1 + deleted_after);
+            (ids, heading, frags, tail)
+        };
+
+        let (ids, base_heading, base_frags, base_tail) = layout(0);
+        assert_eq!(base_heading, vec![ids[0]], "trailing={trailing:?}: baseline heading stays in frame 0");
+        assert_eq!(base_frags, vec![(1, 3), (2, 2)], "trailing={trailing:?}: baseline table breaks after row 3");
+        for deleted_after in [1, 2] {
+            let (_, heading, frags, tail) = layout(deleted_after);
+            assert_eq!(heading, base_heading, "trailing={trailing:?}, deleted_after={deleted_after}: heading frame matches");
+            assert_eq!(frags, base_frags, "trailing={trailing:?}, deleted_after={deleted_after}: table split matches");
+            assert_eq!(tail, base_tail, "trailing={trailing:?}, deleted_after={deleted_after}: trailing paragraph frame matches");
+        }
+    }
+}
+
+#[test]
+fn deleted_paras_does_not_spend_one_deleted_return_twice() {
+    let check = |text: &str, deleted_ranges: &[(usize, usize)], expected: &[bool]| {
+        let mut st = designcraft_doc::Story::new(StoryId(1));
+        st.insert(0, text);
+        for &(start, end) in deleted_ranges {
+            st.format_chars(start..end, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+        }
+        assert_eq!(st.deleted_paras(&st.para_ranges()), expected, "text={text:?}, deleted={deleted_ranges:?}");
+    };
+    // Deleting "B\n" leaves "A\n", so the trailing empty paragraph survives.
+    check("A\nB\n", &[(2, 4)], &[false, true, false]);
+    check("A\nB\nC\n", &[(2, 6)], &[false, true, true, false]);
+    // Deleting "\nB" merges B into visible A.
+    check("A\nB", &[(1, 3)], &[false, true]);
+    check("A\nB\nC", &[(1, 5)], &[false, true, true]);
+    check("A\nB\n", &[(1, 4)], &[false, true, true]);
+    // Deleting the only leading paragraph + return leaves the trailing empty paragraph.
+    check("A\n", &[(0, 2)], &[true, false]);
+    // Unconsumed deleted return from A drops B, then B's kept return lets C survive.
+    check("A\nB\nC", &[(1, 3), (4, 5)], &[false, true, false]);
+}
+
+#[test]
+fn a_tracked_deleted_paragraph_between_kept_paragraphs_preserves_line_cap() {
+    let h = 200.0;
+    let n = lines_per_column(h);
+    let body = "First line\u{2028}Second line\u{2028}Third line";
+    let layout = |deleted_between: usize| {
+        let mut extras: Vec<&str> = vec![body];
+        extras.extend(std::iter::repeat_n("Removed", deleted_between));
+        extras.push("Next line one\u{2028}Next line two");
+        let fillers = n.saturating_sub(3);
+        let (mut d, sid, _) = keep_doc(fillers, &extras, h);
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[fillers].para.keep_with_next = Some(1);
+            for k in 0..deleted_between {
+                let pi = fillers + 1 + k;
+                let r = st.para_ranges()[pi].clone();
+                st.format_chars(r.start..r.end + 1, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+            }
+        }
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let prev_cols = column_of_para(&cs, fillers);
+        let next_cols = column_of_para(&cs, fillers + 1 + deleted_between);
+        (prev_cols, next_cols)
+    };
+
+    let (base_prev, base_next) = layout(0);
+    assert_eq!(base_prev, vec![0, 0, 1], "baseline caps the multi-line paragraph instead of moving all of it");
+    assert_eq!(base_next, vec![1, 1]);
+    for deleted_between in [1, 2] {
+        let (prev_cols, next_cols) = layout(deleted_between);
+        assert_eq!(prev_cols, base_prev, "deleted_between={deleted_between}: kept paragraph keeps the same line cap");
+        assert_eq!(next_cols, base_next, "deleted_between={deleted_between}: following paragraph keeps the same columns");
+    }
+}
+
+#[test]
+fn a_tracked_deleted_paragraph_after_a_straddling_kept_paragraph_preserves_keep() {
+    let h = 70.0;
+    let n = lines_per_column(h);
+    let straddle = (0..n + 2).map(|k| format!("Line {k}")).collect::<Vec<_>>().join("\u{2028}");
+    let layout = |deleted_between: usize| {
+        let mut extras: Vec<&str> = vec![&straddle];
+        extras.extend(std::iter::repeat_n("Removed", deleted_between));
+        extras.push("Tail one\u{2028}Tail two\u{2028}Tail three\u{2028}Tail four");
+        let (mut d, sid, _) = keep_doc(1, &extras, h);
+        // Add a second 2-column frame so overflow can flow cleanly.
+        let first_id = d.story(sid).unwrap().frames[0];
+        let lid = d.default_layer();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 260.0, 400.0, 260.0 + h), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(f2).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        d.thread(first_id, f2).unwrap();
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[1].para.keep_with_next = Some(1);
+            st.paras[1].para.keep_lines_together = Some(true);
+            st.paras[1].para.keep_all_lines = Some(true);
+            for k in 0..deleted_between {
+                let pi = 2 + k;
+                let r = st.para_ranges()[pi].clone();
+                st.format_chars(r.start..r.end + 1, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+            }
+            let tail_pi = 2 + deleted_between;
+            st.paras[tail_pi].para.keep_lines_together = Some(true);
+            st.paras[tail_pi].para.keep_all_lines = Some(true);
+        }
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let line_places = |pi: usize| -> Vec<(usize, u32)> {
+            cs.frames.iter().enumerate().flat_map(|(fi, f)| f.lines.iter().filter(move |l| l.para == pi).map(move |l| (fi, l.column))).collect()
+        };
+        (line_places(1), line_places(2 + deleted_between))
+    };
+
+    let (base_prev, base_tail) = layout(0);
+    for deleted_between in [1, 2] {
+        let (prev_places, tail_places) = layout(deleted_between);
+        assert_eq!(prev_places, base_prev, "deleted_between={deleted_between}: straddling paragraph placement matches");
+        assert_eq!(tail_places, base_tail, "deleted_between={deleted_between}: tail paragraph placement matches");
+    }
+}

@@ -543,10 +543,22 @@ impl Story {
             r.is_empty() || spans.get(spans.partition_point(|s| s.end <= r.start)).is_some_and(|s| s.start <= r.start && s.end >= r.end)
         };
         let return_deleted = |r: &std::ops::Range<usize>| r.end < self.text.len() && covered(r.end..r.end + 1);
+        // Each deleted return removes at most one covered paragraph: either the paragraph it ends,
+        // or (when that paragraph still has visible text) the next covered paragraph that keeps its
+        // own return. Reusing a deleted return already spent on its own paragraph would also drop a
+        // trailing empty paragraph whose preceding return was never deleted.
+        let mut prev_merged = false;
         ranges
             .iter()
-            .enumerate()
-            .map(|(i, r)| covered(r.clone()) && (return_deleted(r) || i.checked_sub(1).and_then(|p| ranges.get(p)).is_some_and(return_deleted)))
+            .map(|r| {
+                let del_ret = return_deleted(r);
+                if covered(r.clone()) {
+                    if del_ret { true } else { std::mem::take(&mut prev_merged) }
+                } else {
+                    prev_merged = del_ret;
+                    false
+                }
+            })
             .collect()
     }
 
