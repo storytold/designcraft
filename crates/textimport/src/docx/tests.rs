@@ -708,6 +708,111 @@ fn table_cells_read_text_like_body_paragraphs() {
     assert_eq!(cell.text, "kept 7\n");
 }
 
+/// Private-use characters in Word text (U+E000–U+E1FF) are not story markers: drop them in
+/// body paragraphs, inline-object text and table cells, keep the page and column breaks the
+/// converter maps, and report the loss with one warning (#4247).
+#[test]
+fn private_use_text_is_not_read_as_story_markers() {
+    let markers = "\u{E002}\u{E004}\u{E009}\u{E000}\u{E1FF}";
+    let para = format!(r#"<w:p><w:r><w:t>a{markers}b</w:t></w:r></w:p>"#);
+    let broken =
+        format!(r#"<w:p><w:r><w:t>c{markers}</w:t><w:br w:type="page"/><w:t>d</w:t><w:br w:type="column"/><w:t>e{markers}f</w:t></w:r></w:p>"#);
+    // A field's result is inline-object text, filtered by its own path.
+    let field = format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{markers}X{markers}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+    );
+    let with_object = format!(r#"<w:p><w:r><w:t>g</w:t></w:r>{field}<w:r><w:t>h</w:t></w:r></w:p>"#);
+    let document = format!(
+        r#"<w:document {W}><w:body>{para}{broken}{with_object}<w:tbl><w:tr><w:tc>{para}</w:tc><w:tc>{broken}</w:tc><w:tc>{with_object}</w:tc></w:tr></w:tbl></w:body></w:document>"#
+    );
+    let i = import(&docx(&document, "", "")).unwrap();
+    i.story.check().unwrap();
+    let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(
+        i.story.text,
+        format!("ab\nc{pb}\nd{cb}\nef\ngXh\n{}\n", designcraft_doc::TABLE_ANCHOR),
+        "body keeps its breaks and drops only stray markers"
+    );
+    let table = i.story.tables.values().next().unwrap();
+    assert_eq!(table.cell(0, 0).unwrap().text.text, "ab");
+    assert_eq!(table.cell(0, 1).unwrap().text.text, "c\nd\nef", "cell breaks become line breaks");
+    assert_eq!(table.cell(0, 2).unwrap().text.text, "gXh", "inline-object markers are dropped in cells");
+    let marker_warnings: Vec<_> = i.warnings.iter().filter(|w| w.contains("Private-use characters")).collect();
+    assert_eq!(marker_warnings.len(), 1, "the dropped characters are reported once: {:?}", i.warnings);
+    // A field result holding only markers is filtered, not a missing object.
+    let only = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{markers}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    );
+    let only_markers = import(&docx(&format!(r#"<w:document {W}><w:body>{only}</w:body></w:document>"#), "", "")).unwrap();
+    assert!(!only_markers.warnings.iter().any(|w| w.contains("were not imported")), "{:?}", only_markers.warnings);
+    assert!(only_markers.warnings.iter().any(|w| w.contains("Private-use characters")), "{:?}", only_markers.warnings);
+    // A file without these characters gets no such warning.
+    let clean = import(&docx(&format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>plain</w:t></w:r></w:p></w:body></w:document>"#), "", "")).unwrap();
+    assert!(!clean.warnings.iter().any(|w| w.contains("Private-use characters")), "{:?}", clean.warnings);
+}
+
+/// Page and column breaks in a field result become story breaks in body text, as they do in a
+/// table cell; they are not left as raw U+000C and U+000E.
+#[test]
+fn field_result_breaks_become_story_breaks_in_body_text() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>p</w:t><w:br w:type="page"/><w:t>q</w:t><w:br w:type="column"/><w:t>r</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let document = format!(r#"<w:document {W}><w:body><w:p>{field}</w:p></w:body></w:document>"#);
+    let i = import(&docx(&document, "", "")).unwrap();
+    let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(i.story.text, format!("p{pb}\nq{cb}\nr"));
+}
+
+/// A page or column break in a footnote's field result is a forced line break, so the text after
+/// it stays in the same footnote paragraph and numbered item; body field results keep story breaks.
+#[test]
+fn field_result_breaks_become_forced_line_breaks_in_footnotes() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>p</w:t><w:br w:type="page"/><w:t>q</w:t><w:br w:type="column"/><w:t>r</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let document = format!(r#"<w:document {W}><w:body><w:p><w:r><w:footnoteReference w:id="1"/></w:r>{field}</w:p></w:body></w:document>"#);
+    let footnotes = format!(r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>{field}</w:p></w:footnote></w:footnotes>"#);
+    let i = import(&docx(&document, "", &footnotes)).unwrap();
+    let note = &i.story.notes[0].text;
+    note.check().unwrap();
+    assert_eq!(note.text, format!("p{}q{}r", designcraft_doc::FORCED_LINE_BREAK, designcraft_doc::FORCED_LINE_BREAK));
+    assert_eq!(note.para_ranges().len(), 1, "the footnote stays one paragraph");
+    let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(i.story.text, format!("{}p{pb}\nq{cb}\nr", designcraft_doc::FOOTNOTE_REF), "body keeps its story breaks");
+}
+
+/// A private-use character in a tracked deletion is removed by the deletion, not by the marker
+/// filter, so it adds no loss warning.
+#[test]
+fn private_use_text_in_a_tracked_deletion_adds_no_warning() {
+    let marker = '\u{E002}';
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>kept</w:t></w:r><w:del w:id="1" w:author="A"><w:r><w:delText>{marker}</w:delText></w:r></w:del></w:p></w:body></w:document>"#
+    );
+    let i = import(&docx(&document, "", "")).unwrap();
+    assert_eq!(i.story.text, "kept");
+    assert!(!i.warnings.iter().any(|w| w.contains("Private-use characters")), "{:?}", i.warnings);
+}
+
+/// The marker-removal warning is not lost when other diagnostics fill the warning list.
+#[test]
+fn marker_warning_survives_a_full_warning_list() {
+    let ids = 2..402;
+    let notes: String = ids.clone().map(|id| format!(r#"<w:footnote w:id="{id}"><w:p><w:r><w:t>note {id}</w:t></w:r></w:p></w:footnote>"#)).collect();
+    let footnotes = format!(r#"<w:footnotes {W}>{notes}</w:footnotes>"#);
+    let refs: String = ids
+        .flat_map(|id| {
+            let one = format!(r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#);
+            [one.clone(), one]
+        })
+        .collect();
+    let marker = '\u{E002}';
+    let doc = format!(r#"<w:document {W}><w:body><w:p>{refs}</w:p><w:p><w:r><w:t>kept{marker}</w:t></w:r></w:p></w:body></w:document>"#);
+    let i = import(&docx(&doc, "", &footnotes)).unwrap();
+    assert!(i.warnings.iter().any(|w| w.contains("the rest are not listed")), "the cap was reached: {:?}", i.warnings);
+    let marker_warnings = i.warnings.iter().filter(|w| w.contains("Private-use characters")).count();
+    assert_eq!(marker_warnings, 1, "the loss warning stays past the cap: {:?}", i.warnings);
+    assert!(i.warnings.len() <= MAX_WARNINGS + 2, "the list stays bounded: {} warnings", i.warnings.len());
+    assert!(i.story.text.ends_with("kept"), "{:?}", i.story.text);
+}
+
 #[test]
 fn normal_is_its_own_style_over_the_document_defaults() {
     // Regression (#722): text formatted only by Normal and the document defaults lost it.
