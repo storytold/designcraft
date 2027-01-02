@@ -530,7 +530,6 @@ fn find_change_form_gives_the_found_text_a_change_format() {
     }
     // Style Options > Character Style: eggs.
     kit::pick(&mut h, "Character Style:", "eggs");
-    // The settings' own OK: Find/Change under it has an OK of its own.
     click_in_dialog(&mut h, "Change Format Settings", "OK");
     assert_eq!((field(&h, CHANGE_FORMAT), field(&h, FORMAT_EDIT)), (Some(json!({"charStyle": "eggs"})), None));
     assert!(kit::shows(&h, "Character Style: eggs"), "the box shows it");
@@ -573,7 +572,6 @@ fn find_change_form_find_format_finds_only_text_with_it() {
     kit::click(&mut h, &[Role::Button], "Specify attributes to find", 0);
     assert!(kit::shows(&h, "Find Format Settings"));
     kit::pick(&mut h, "Character Style:", "eggs");
-    // The settings' own OK: Find/Change under it has an OK of its own.
     click_in_dialog(&mut h, "Find Format Settings", "OK");
     assert_eq!((field(&h, FIND_FORMAT), field(&h, CHANGE_FORMAT)), (Some(json!({"charStyle": "eggs"})), None));
     assert!(kit::shows(&h, "Character Style: eggs") && kit::shows(&h, TIP));

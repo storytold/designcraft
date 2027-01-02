@@ -216,6 +216,7 @@ impl DesignApp {
             last_recovery: now,
             recovery_writing: false,
             egui_ctx: None,
+            panel_focus: Default::default(),
             in_control: false,
             copy_from_elsewhere: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -469,6 +470,10 @@ impl DesignApp {
             let second = second_window_builder(title, self.second_window_place.opening(parent, frame, monitor, edge_room()));
             let mut close = false;
             ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
+                // An embedded viewport draws in the main window's pass, whose keys `begin_frame` has noted.
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    canvas::begin_window(ui.ctx());
+                }
                 egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
                     self.second_window_area(ui);
                 });

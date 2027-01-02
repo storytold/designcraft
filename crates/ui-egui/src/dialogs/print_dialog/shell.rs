@@ -10,7 +10,7 @@ use craft_ui::text::RangeAlert;
 use craft_ui_panels::sections::{DialogRole, FooterButton};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::RadioGroup;
-use craft_ui_widgets::contract::{Bind, Component, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::contract::{Bind, Component, Entry, Gap, Props as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::list::ListRow;
@@ -167,7 +167,12 @@ fn printer_row(ui: &mut Ui, shown: &Shown<'_>, done: &mut Done) {
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let menu = Select::new(text("Printer"), Bind::given(shown.printer.clone()), shown.printers).id_salt("queue").default_stop().show(ui);
             done.printer = menu.events.committed().filter(|name| **name != shown.printer).cloned();
-            done.refresh |= Button::new(text("Refresh")).enabled(!shown.searching).id_salt("refresh").show(ui).clicked();
+            let mut refresh = Button::new(text("Refresh")).enabled(!shown.searching).id_salt("refresh");
+            if shown.searching {
+                // With a reason it keeps the focus while the search it started runs, and the next Enter prints nothing.
+                refresh = refresh.tooltip(TooltipSpec::new(text("Refresh")).disabled_text(text("Finding printers…")));
+            }
+            done.refresh |= refresh.show(ui).clicked();
             if craft_print::HAS_DRIVER_SETTINGS_DIALOG {
                 done.setup |= Button::new(text("Setup…")).id_salt("setup").show(ui).clicked();
             }

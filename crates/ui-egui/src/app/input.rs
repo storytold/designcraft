@@ -210,6 +210,12 @@ impl DesignApp {
                 *event = egui::Event::PointerGone;
             }
         }
+        self.add_synthetic_input(ctx, raw);
+        crate::canvas::note_input(self, ctx, raw);
+    }
+
+    /// Adds the next batch of synthetic events to `raw`, once the one before it is applied.
+    fn add_synthetic_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.discard_stale_injected_batch(raw);
         // A batch acknowledged by the previous pass keeps its private provenance through that
         // pass's end hook (the clipboard guard), and is cleared at the next host iteration.
@@ -221,6 +227,10 @@ impl DesignApp {
         // While the previous batch is still unapplied (it lives in eframe's pending raw input),
         // inject nothing more: one pointer step per UI pass, not per hidden logic tick.
         if self.synthetic_injected {
+            return;
+        }
+        // Synthetic keys wait as the user's do, in their own queue.
+        if crate::canvas::hold_keys(self, ctx, raw) {
             return;
         }
         let private = !self.control_synthetic.is_empty();

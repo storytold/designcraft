@@ -4,6 +4,16 @@ pub(super) fn search_id() -> egui::Id {
     egui::Id::unique("app_bar_search")
 }
 
+fn menu_bar_id() -> egui::Id {
+    egui::Id::unique("app_bar_menus")
+}
+
+/// Whether the menu bar or the search field has the keyboard, which each has for the time of a command.
+pub(crate) fn command_bar_has_focus(ctx: &egui::Context) -> bool {
+    use craft_ui_widgets::runtime::focus;
+    focus::has(ctx, menu_bar_id()) || focus::has(ctx, search_id())
+}
+
 /// Whether the application bar's search field had the keyboard last frame. Escape takes egui's
 /// focus away before any widget runs, so that press must not reach the global shortcuts.
 pub fn search_had_focus(ctx: &egui::Context) -> bool {
@@ -63,7 +73,7 @@ pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// traffic lights follow the window's frame), the app icon, Home, the menu bar, and the command search, workspace menu,
 /// and Share buttons, with the same commands.
 mod framework {
-    use super::{DesignApp, SearchState, json, search_id};
+    use super::{DesignApp, SearchState, json, menu_bar_id, search_id};
     use crate::menus::{self, Item};
     use craft_ui_shell::shell::{Title, TitleBar};
     use craft_ui_widgets::buttons::{Button, IconButton};
@@ -255,7 +265,7 @@ mod framework {
                 })
             })
             .collect();
-        MenuBar::new(crate::i18n::tr(&lang, "Menu").to_owned(), titles).show(ui);
+        MenuBar::new(crate::i18n::tr(&lang, "Menu").to_owned(), titles).id(menu_bar_id()).show(ui);
     }
 
     /// The command search: finds menu commands by their labels. ↑/↓ move through the matches; Return or a click runs one as its

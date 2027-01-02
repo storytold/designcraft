@@ -233,6 +233,16 @@ impl Renderer {
         self.render_area(doc, cache, si, r, scale, opts)
     }
 
+    /// What [`Self::render_page`] draws of the page inside `part` (document points). `None` when `part` misses the page.
+    pub fn render_page_part(&mut self, doc: &Document, cache: &Cache, abs: usize, part: Rect, scale: f64, opts: &RenderOptions) -> Option<Rendered> {
+        let (si, pi) = doc.page_loc(abs)?;
+        let part = part.intersect(doc.spreads[si].pages[pi].bounds());
+        if part.is_zero_area() {
+            return None;
+        }
+        self.render_area(doc, cache, si, part, scale, &RenderOptions { background: Some([255, 255, 255, 255]), ..opts.clone() })
+    }
+
     /// Render one document spread (0-based spread index) at `scale` px/pt on a white canvas: both
     /// pages of a facing spread side by side, optionally with the document bleed around the whole
     /// spread. `None` for a spread without pages or one too large to render.

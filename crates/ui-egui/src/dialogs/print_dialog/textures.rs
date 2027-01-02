@@ -9,6 +9,9 @@ use designcraft_render::{RenderOptions, Renderer};
 /// How many pictures are kept, besides those the previews show.
 const KEPT: usize = 24;
 
+/// The pixels of a tile's side. Only tiles at the right and the bottom of a page are smaller.
+const TILE: u32 = 512;
+
 /// What a picture shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -16,9 +19,19 @@ struct Key {
     version: u64,
     /// The page, by its position from 0.
     page: usize,
-    /// The pixels of its longer side.
+    /// The pixels of the page's longer side.
     side: u32,
+    /// The tile, by its column and its row from 0; `None` is the whole page.
+    tile: Option<[u32; 2]>,
     gray: bool,
+}
+
+/// A part of a page as a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tile {
+    /// The part, as shares of the page's sides.
+    pub(crate) part: egui::Rect,
+    pub(crate) texture: egui::TextureId,
 }
 
 /// The document the pictures are of.
@@ -94,13 +107,41 @@ impl PageTextures {
     /// The picture of page `page` (from 0) of `pages` with `side` pixels along its longer side, in greys with `gray`. Until it is
     /// drawn, one of the page in another size stands in for it.
     pub(crate) fn get(&mut self, pages: Pages<'_>, page: usize, side: u32, gray: bool) -> PagePicture {
-        let key = Key { version: pages.version, page, side, gray };
+        let key = Key { version: pages.version, page, side, tile: None, gray };
         if let Some(at) = self.kept.iter().position(|kept| kept.key == key) {
             return self.show(at);
         }
         self.wanted.push(Job { key, doc: pages.doc.clone(), cache: pages.cache.clone() });
         let other = self.kept.iter().rposition(|kept| Key { side, ..kept.key } == key && kept.texture.is_some());
         other.map_or(PagePicture::Drawing, |at| self.show(at))
+    }
+
+    /// The tiles that are drawn of those that cover `seen`, a part of page `page` (from 0) of `pages` as shares of its sides,
+    /// with `side` pixels along the longer side of the page. The others are drawn after the pictures asked for before.
+    pub(crate) fn tiles(&mut self, pages: Pages<'_>, page: usize, side: u32, seen: egui::Rect, gray: bool) -> Vec<Tile> {
+        let Some(size) = pages.doc.page(page).map(|page| egui::vec2(page.width as f32, page.height as f32)) else { return Vec::new() };
+        // How many tiles go into the width and the height of the page.
+        let across = size * (side as f32 / TILE as f32 / size.max_elem().max(f32::EPSILON));
+        let seen = seen.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(1.0)));
+        if !seen.is_positive() {
+            return Vec::new();
+        }
+        let range = |axis: usize| (seen.min[axis] * across[axis]).floor() as u32..(seen.max[axis] * across[axis]).ceil() as u32;
+        let mut tiles = Vec::new();
+        for tile in range(1).flat_map(|row| range(0).map(move |column| [column, row])) {
+            let key = Key { version: pages.version, page, side, tile: Some(tile), gray };
+            match self.kept.iter().position(|kept| kept.key == key) {
+                Some(at) => {
+                    if let PagePicture::Ready(texture) = self.show(at) {
+                        let from = egui::pos2(tile[0] as f32, tile[1] as f32);
+                        let share = |p: egui::Pos2| egui::pos2((p.x / across.x).min(1.0), (p.y / across.y).min(1.0));
+                        tiles.push(Tile { part: egui::Rect::from_min_max(share(from), share(from + egui::Vec2::splat(1.0))), texture });
+                    }
+                }
+                None => self.wanted.push(Job { key, doc: pages.doc.clone(), cache: pages.cache.clone() }),
+            }
+        }
+        tiles
     }
 
     /// The picture kept at `at`, which this pass shows.
@@ -144,7 +185,7 @@ impl PageTextures {
     /// is shown would be asked for, and drawn, again.
     fn store(&mut self, ctx: &egui::Context, Done { key, picture }: Done) {
         let texture = picture.map(|picture| {
-            let name = format!("print_page{}_{}", key.page, key.side);
+            let name = format!("print_page{}_{}_{:?}", key.page, key.side, key.tile);
             crate::widgets::load_texture(ctx, name, picture, egui::TextureOptions::LINEAR)
         });
         self.kept.retain(|kept| kept.key.version == key.version && kept.key != key);
@@ -164,12 +205,20 @@ fn renderer() -> Renderer {
     renderer
 }
 
-/// The page alone, without its bleed, on white.
+/// The page or the tile alone, without its bleed, on white.
 fn draw(renderer: &mut Renderer, job: &Job) -> Option<egui::ColorImage> {
     let page = job.doc.page(job.key.page)?;
     let scale = f64::from(job.key.side) / page.width.max(page.height).max(1e-6);
     let opts = RenderOptions { printing_only: true, proxies: true, ..Default::default() };
-    let drawn = renderer.render_page(&job.doc, &job.cache, job.key.page, scale, false, &opts)?;
+    let drawn = match job.key.tile {
+        None => renderer.render_page(&job.doc, &job.cache, job.key.page, scale, false, &opts)?,
+        Some([column, row]) => {
+            let side = f64::from(TILE) / scale;
+            let from = page.bounds().origin() + designcraft_geom::Vec2::new(f64::from(column), f64::from(row)) * side;
+            let part = designcraft_geom::Rect::from_origin_size(from, (side, side));
+            renderer.render_page_part(&job.doc, &job.cache, job.key.page, part, scale, &opts)?
+        }
+    };
     let mut picture = egui::ColorImage::from_rgba_premultiplied([drawn.width as usize, drawn.height as usize], &drawn.pixels);
     if job.key.gray {
         for pixel in &mut picture.pixels {
@@ -266,6 +315,46 @@ mod tests {
         s.execute("frame.create", &json!({"rect": [0, 0, 50, 50]})).unwrap();
         assert_eq!(textures.get(pages(&s), 3, 64, false), PagePicture::Drawing, "the document changed");
         assert_eq!(drawn(&mut textures, &ctx, &s, 99, 64), PagePicture::Failed);
+    }
+
+    /// The tiles of a part of a page are drawn for that part alone, fit together over it, and show what the whole page shows there.
+    #[test]
+    fn a_part_of_a_page_is_drawn_in_tiles() {
+        const SIDE: u32 = 4 * TILE;
+        let ctx = egui::Context::default();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 400, "pages": 1})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [150, 200, 300, 400]})).unwrap();
+        s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [frame["id"]]})).unwrap();
+        let mut textures = PageTextures::default();
+        let seen = egui::Rect::from_min_max(egui::pos2(0.4, 0.3), egui::pos2(0.6, 0.6));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let tiles = loop {
+            textures.begin(&ctx);
+            let tiles = textures.tiles(pages(&s), 0, SIDE, seen, false);
+            textures.finish(&ctx);
+            if textures.wanted.is_empty() && !textures.drawing {
+                break tiles;
+            }
+            assert!(std::time::Instant::now() < end, "the tiles are never drawn");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        // 3 tiles go into the width of the page and 4 into its height: the part reaches into the middle column and rows 2 and 3.
+        assert_eq!(tiles.len(), 2, "{tiles:?}");
+        assert!(tiles[0].part.union(tiles[1].part).contains_rect(seen) && tiles[0].part.bottom() == tiles[1].part.top(), "{tiles:?}");
+        assert_eq!(textures.tiles(pages(&s), 0, SIDE, egui::Rect::EVERYTHING, false).len(), 2, "no other tile was drawn");
+
+        let job = |tile| Job {
+            key: Key { version: 0, page: 0, side: SIDE, tile, gray: false },
+            doc: s.active().unwrap().doc.clone(),
+            cache: s.cache.clone(),
+        };
+        let [whole, tile] = [None, Some([1, 2])].map(|tile| draw(&mut renderer(), &job(tile)).unwrap());
+        assert_eq!(tile.size, [TILE as usize; 2]);
+        for (x, y) in [(200, 20), (400, 20), (20, 400)] {
+            assert_eq!(tile[(x, y)], whole[(TILE as usize + x, 2 * TILE as usize + y)], "{x} {y}");
+        }
+        assert_ne!(tile[(200, 20)], tile[(400, 20)], "the frame starts in the middle of the tile");
     }
 
     /// A sheet of more pages than pictures are kept beside it comes to rest with a picture of each, also after a change of

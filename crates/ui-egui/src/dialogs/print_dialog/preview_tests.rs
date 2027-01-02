@@ -4,6 +4,7 @@ use super::super::super::table_layout_kit as kit;
 use super::*;
 use designcraft_engine::Session;
 use designcraft_engine::cmd::PrintPaper;
+use egui::Modifiers;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
@@ -338,27 +339,207 @@ fn a_sheet_that_does_not_fit_is_announced() {
     assert_eq!(heard(&mut h, false), ["The page fits"]);
 }
 
-/// A click on the picture shows the next view, the buttons under it any of them, and a screen reader hears what each says.
+fn picture(h: &Harness) -> Option<(Rect, String)> {
+    h.query_all_by_label_contains("Preview:").next().map(|node| (node.rect(), node.accesskit_node().label().unwrap_or_default()))
+}
+
+/// The percentage the picture says it is zoomed to.
+fn zoom(h: &Harness) -> Option<f32> {
+    let (_, said) = picture(h)?;
+    said.rsplit_once("Zoom ")?.1.trim_end_matches('%').parse().ok()
+}
+
+/// The buttons under the picture show the views, a click on it changes nothing, and a screen reader hears what each says.
 #[test]
-fn the_views_are_reached_by_click_and_by_name() {
+fn the_views_are_reached_by_their_buttons() {
     let mut app = kit::app(2, false);
     crate::dialogs::open_print(&mut app);
     let mut h = kit::harness(app);
     set(&mut h, "paperSize", json!("paper:a4"));
-    let picture = |h: &Harness| {
-        h.query_all_by_label_contains("Preview:").next().map(|node| (node.rect().center(), node.accesskit_node().label().unwrap_or_default()))
-    };
     let view = |h: &Harness| View::named(&kit::draft(h).s(VIEW));
     let (at, said) = picture(&h).unwrap();
     assert!(said.contains("sheet 1 of 2"), "{said}");
-    kit::click_at(&mut h, at);
+    kit::click_at(&mut h, at.center());
+    assert_eq!((view(&h), picture(&h)), (View::Standard, Some((at, said))));
+    kit::click(&mut h, &[Role::RadioButton], "Text", 0);
     assert_eq!(view(&h), View::Text);
     assert!(picture(&h).is_none() && says(&h, "Output mode: "));
     kit::click(&mut h, &[Role::RadioButton], "Paper", 0);
-    assert_eq!(view(&h), View::Paper);
     let (at, said) = picture(&h).unwrap();
     assert!(said.contains(&format_measure(841.89, kit::draft(&h).unit)), "{said}");
-    kit::click_at(&mut h, at);
-    assert_eq!(view(&h), View::Standard);
-    assert!(picture(&h).unwrap().1.contains("sheet 1 of 2"));
+    kit::click_at(&mut h, at.center());
+    assert_eq!(view(&h), View::Paper);
+}
+
+/// The picture zooms by its buttons, by a pinch and by the wheel with Cmd or Ctrl, and says how far. The zoom stays from sheet
+/// to sheet and ends with another view or paper. Where there is no picture to zoom, the buttons are out of use.
+#[test]
+fn the_picture_zooms() {
+    let mut app = kit::app(3, false);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    set(&mut h, "paperSize", json!("paper:a4"));
+    const BUTTON: &[Role] = &[Role::Button];
+    const NAMES: [&str; 3] = ["Zoom Out", "Zoom In", "Show Whole Sheet"];
+    let off = |h: &Harness| NAMES.map(|name| kit::disabled(h, BUTTON, name, 0));
+    assert_eq!((zoom(&h), off(&h)), (None, [true, false, true]));
+    kit::click(&mut h, BUTTON, "Zoom In", 0);
+    let once = zoom(&h).unwrap();
+    assert_eq!(off(&h), [false; 3]);
+    kit::click(&mut h, BUTTON, "Zoom In", 0);
+    let twice = zoom(&h).unwrap();
+    assert!(twice > once, "{once} {twice}");
+
+    kit::click(&mut h, BUTTON, "Next", 0);
+    assert!(says(&h, "sheet 2 of 3") && zoom(&h) == Some(twice), "{:?}", picture(&h));
+    set(&mut h, "orientation", json!("landscape"));
+    assert_eq!(zoom(&h), None, "the paper lies across");
+
+    let over = picture(&h).unwrap().0.center();
+    kit::event(&mut h, egui::Event::PointerMoved(over));
+    kit::event(&mut h, egui::Event::Zoom(2.0));
+    let pinched = zoom(&h).unwrap();
+    // A plain turn of the wheel moves the picture and leaves its size.
+    let wheel = |modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 40.0),
+        phase: egui::TouchPhase::Move,
+        modifiers,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    kit::event(&mut h, wheel(Modifiers::NONE));
+    kit::steps(&mut h, 3);
+    assert_eq!(zoom(&h), Some(pinched));
+    kit::event(&mut h, wheel(Modifiers::COMMAND));
+    kit::steps(&mut h, 3);
+    assert!(zoom(&h).unwrap() > pinched, "{pinched} {:?}", zoom(&h));
+
+    kit::click(&mut h, BUTTON, "Show Whole Sheet", 0);
+    assert_eq!((zoom(&h), off(&h)), (None, [true, false, true]));
+    kit::click(&mut h, BUTTON, "Zoom In", 0);
+    kit::click(&mut h, &[Role::RadioButton], "Text", 0);
+    assert_eq!(off(&h), [true; 3]);
+    kit::click(&mut h, &[Role::RadioButton], "Paper", 0);
+    assert_eq!((zoom(&h), off(&h)), (None, [true, false, true]));
+    kit::click(&mut h, BUTTON, "Zoom In", 0);
+    assert!(zoom(&h).is_some());
+    set(&mut h, "range", json!("range"));
+    set(&mut h, "pages", json!("99"));
+    assert!(says(&h, "No preview:") && off(&h) == [true; 3]);
+}
+
+/// Enter and Space, pressed again and again on any button under the picture or on Refresh, never print: at its limit the button
+/// keeps the focus and is announced as out of use.
+#[test]
+fn a_button_at_its_limit_keeps_the_keyboard() {
+    let mut app = kit::app(3, false);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    set(&mut h, "paperSize", json!("paper:a4"));
+    for (name, way_back) in
+        [("Zoom In", "Show Whole Sheet"), ("Zoom Out", "Zoom In"), ("Show Whole Sheet", "Zoom In"), ("Next", "Previous"), ("Previous", "Next")]
+    {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            while !kit::disabled(&h, &[Role::Button], way_back, 0) {
+                kit::click(&mut h, &[Role::Button], way_back, 0);
+            }
+            h.query_all_by_label(name).find(|node| node.accesskit_node().role() == Role::Button).unwrap().focus();
+            kit::steps(&mut h, 3);
+            for _ in 0..16 {
+                kit::key(&mut h, key, Modifiers::NONE);
+            }
+            assert!(h.state().ui.dialog.is_some() && kit::journal(&h, "file.print").is_empty(), "{key:?} on {name} prints nothing");
+            assert!(kit::disabled(&h, &[Role::Button], name, 0), "{key:?} takes {name} to its limit");
+            let on = h.query_all_by(|node| node.is_focused()).next().and_then(|node| node.accesskit_node().label());
+            assert_eq!(on.as_deref(), Some(name), "the focus stays");
+        }
+    }
+    // Refresh is out of use while the search it started runs, here one that gets no answer.
+    h.query_all_by_label("Refresh").next().unwrap().focus();
+    kit::steps(&mut h, 3);
+    let (_open, answer) = std::sync::mpsc::channel();
+    h.state_mut().ui.dialog.as_mut().unwrap().print_printers.list =
+        crate::dialogs::print_controls::Lookup::Waiting(std::sync::Arc::new(std::sync::Mutex::new(answer)), None);
+    kit::steps(&mut h, 2);
+    assert!(kit::disabled(&h, &[Role::Button], "Refresh", 0));
+    for _ in 0..3 {
+        kit::key(&mut h, egui::Key::Enter, Modifiers::NONE);
+    }
+    assert!(h.state().ui.dialog.is_some() && kit::journal(&h, "file.print").is_empty(), "Enter on Refresh prints nothing");
+}
+
+/// Tab reaches the zoomed picture and leaves it, and the arrow keys move it meanwhile.
+#[test]
+fn the_keyboard_reaches_the_zoomed_picture_and_leaves_it() {
+    let mut app = kit::app(1, false);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    kit::click(&mut h, &[Role::Button], "Zoom In", 0);
+    let on = |h: &Harness| h.query_all_by_label_contains("Preview:").next().is_some_and(|node| node.accesskit_node().is_focused());
+    let mut stops = Vec::new();
+    for _ in 0..60 {
+        kit::key(&mut h, egui::Key::Tab, Modifiers::NONE);
+        stops.push(on(&h));
+        if on(&h) {
+            kit::key(&mut h, egui::Key::ArrowDown, Modifiers::NONE);
+            assert!(on(&h), "an arrow key moves the picture, not the focus");
+        }
+    }
+    let times = stops.iter().filter(|on| **on).count();
+    assert!(times > 0 && times < stops.len() / 2, "{stops:?}");
+}
+
+/// A zoom keeps what is under the pointer there, no way leads past the sheet, and zooming out ends with the whole sheet.
+#[test]
+fn a_zoom_stays_on_the_sheet() {
+    let room = Rect::from_min_size(pos2(50.0, 80.0), vec2(192.0, 192.0));
+    for area in [Rect::from_min_size(Pos2::ZERO, vec2(612.0, 792.0)), Rect::from_min_max(pos2(-300.0, 0.0), pos2(14400.0, 90.0))] {
+        let frame = view::Frame { area, room };
+        let under = |zoom: Zoom, at: Pos2| frame.placed(zoom).on_paper(Rect::from_min_max(at, at)).min;
+        let at = room.center() + vec2(20.0, 1.0);
+        let zoom = frame.zoomed(Zoom::default(), 3.0, at);
+        // Along the longer side the sheet fills the room from the first step on.
+        let along = usize::from(area.height() > area.width());
+        let moved = (under(zoom, at)[along] - under(Zoom::default(), at)[along]) * frame.placed(zoom).scale;
+        assert!(moved.abs() < 0.1, "{area}: {moved}");
+        for way in [vec2(1e6, 1e6), vec2(-1e6, -1e6)] {
+            let end = frame.moved(zoom, way);
+            let shown = frame.placed(end).rect(area);
+            for axis in 0..2 {
+                let fills = shown.min[axis] <= room.min[axis] + 0.5 && shown.max[axis] >= room.max[axis] - 0.5;
+                let centered = (shown.center()[axis] - room.center()[axis]).abs() < 0.5;
+                assert!(fills || (centered && shown.size()[axis] <= room.size()[axis]), "{area} {shown}");
+            }
+            let back = frame.placed(frame.moved(end, -way.normalized() * 10.0)).rect(area);
+            assert!((back.min[along] - shown.min[along]).abs() > 1.0, "the way back starts at once");
+        }
+        let most = frame.zoomed(zoom, 1e6, at);
+        assert_eq!(frame.placed(frame.zoomed(most, 2.0, at)).scale, frame.placed(most).scale);
+        assert_eq!(frame.zoomed(most, 1e-6, at), Zoom::default());
+    }
+}
+
+/// A page that is turned or flipped on the sheet: what is seen of the sheet is the part of the page that is drawn there.
+#[test]
+fn the_part_of_a_turned_page() {
+    let mut s = session(400.0);
+    let (_, mut model) = laid_out(&mut s, json!({}), letter(12.0));
+    let at = Rect::from_min_size(pos2(100.0, 200.0), vec2(400.0, 400.0));
+    // The upper left quarter of where the page lies.
+    let seen = Rect::from_min_size(at.min, at.size() / 2.0);
+    let quarter = |x: f32, y: f32| Rect::from_min_size(pos2(x, y), vec2(0.5, 0.5));
+    let cases = [
+        (0, (false, false), quarter(0.0, 0.0)),
+        (1, (false, false), quarter(0.0, 0.5)),
+        (2, (false, false), quarter(0.5, 0.5)),
+        (3, (false, false), quarter(0.5, 0.0)),
+        (0, (true, false), quarter(0.5, 0.0)),
+        (0, (false, true), quarter(0.0, 0.5)),
+        (1, (true, false), quarter(0.5, 0.5)),
+    ];
+    for (quarters, flipped, part) in cases {
+        (model.quarters, model.flipped) = (quarters, flipped);
+        let found = OnSheet::new(at, &model).of_page(seen);
+        assert!(found.min.distance(part.min) < 1e-3 && found.max.distance(part.max) < 1e-3, "{quarters} {flipped:?}: {found}");
+    }
 }

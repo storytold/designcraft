@@ -1609,6 +1609,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.hidden_panels = 0;
             app.ui.control_bar = true;
             app.ui.control_bar_focus_pending = true;
+            app.panel_focus.command_gave_keyboard();
             Ok(Value::Null)
         }
         "window.controlBarDock" => {

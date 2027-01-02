@@ -193,7 +193,7 @@ fn color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
         Policy::ALL.iter().filter(|p| !rgb || **p != Policy::PreserveNumbers).map(|p| (p.id().to_owned(), tr(p.label()))).collect()
     };
     let (rgb_policies, cmyk_policies) = (policies(true), policies(false));
-    let off_line = tr("Colours use uncalibrated formulas; profiles are ignored.");
+    let off_line = tr("Colors use uncalibrated formulas; profiles are ignored.");
     let mut load = false;
     let mut save = None;
     Stack::new().id_salt("color_settings").fill_width().show(ui, |ui, _| {
@@ -226,7 +226,6 @@ fn color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             check(ui, d, "askOpenMissing", &tr("Ask When Opening"), true);
         });
         GroupBox::new(tr("Conversion Options"), None).id_salt("color_settings_conversion").show(ui, |ui, _| {
-            Text::new(format!("{} craft-cms", tr("Engine:"))).show(ui);
             FieldGroup::new(tr("Intent")).id_salt("color_settings_intent").show(ui, |ui, _| {
                 field(ui, &tr("Intent:"), "intent", |ui| in_column(ui, "intent", |ui| cell_select(ui, d, "intent", &tr("Intent:"), &intents)));
             });

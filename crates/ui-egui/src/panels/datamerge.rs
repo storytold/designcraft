@@ -240,8 +240,8 @@ fn select_source(app: &mut DesignApp) {
         run_reporting(app, "data.source.select", json!({"path": path}));
         Ok(Value::Null)
     });
-    if asked.is_err() {
-        app.status(tr(&app.ui.language, "Pass csv, rows, or bytes from the control channel."));
+    if let Err(e) = asked {
+        app.status_error("Data Merge", e);
     }
 }
 
@@ -348,7 +348,8 @@ mod framework {
             }
             Divider::horizontal().show(ui);
             if fields.is_empty() {
-                note(ui, tr(&lang, "Pass csv, rows, or bytes from the control channel."));
+                let empty = if source_id.is_some() { "The data source has no fields." } else { "Select a data source to see its fields." };
+                note(ui, tr(&lang, empty));
             }
             for field in &fields {
                 let name = field["name"].as_str().unwrap_or("").to_string();
