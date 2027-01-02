@@ -1,6 +1,6 @@
 //! Export PDF › Output: colour conversion to a CMYK destination, through craft-cms transforms
-//! (sRGB → destination, and working CMYK → destination when CMYK is converted). Their device-link
-//! tables make a page of photos convert in well under a second.
+//! (sRGB → destination, and working CMYK → destination when CMYK is converted).
+//! Raster conversion uses the CMS tables, with exact profile evaluation on the neutral axes.
 
 use std::sync::Arc;
 
@@ -144,7 +144,7 @@ impl CmykConverter {
 fn raster_through(t: &Transform, rgba: &image::RgbaImage) -> Option<CmykRaster> {
     let (width, height) = rgba.dimensions();
     let mut cmyk = vec![0u8; rgba.as_raw().len()];
-    t.convert_u8(rgba.as_raw(), 4, &mut cmyk, 4, false).ok()?;
+    convert_raster(t, rgba.as_raw(), &mut cmyk)?;
     // An alpha channel only when a pixel is less than opaque.
     let alpha = rgba.pixels().any(|px| px[3] < 255).then(|| rgba.pixels().map(|px| px[3]).collect());
     Some(CmykRaster { width, height, cmyk, alpha })
@@ -172,15 +172,40 @@ impl CmykConverter {
 /// A CMYK raster's inks through `t`; `None` when the transform refuses the buffer.
 pub(crate) fn convert_inks(t: &Transform, mut r: CmykRaster) -> Option<CmykRaster> {
     let mut out = vec![0u8; r.cmyk.len()];
-    t.convert_u8(&r.cmyk, 4, &mut out, 4, false).ok()?;
+    convert_raster(t, &r.cmyk, &mut out)?;
     r.cmyk = out;
     Some(r)
+}
+
+/// Interpolating across the RGB grey axis or the CMYK K-only axis can change black generation
+/// abruptly. Evaluate each encountered axis value through the profile once per raster, retaining
+/// the shared bulk conversion for other pixels. RGB input is RGBA here, so alpha is ignored.
+fn convert_raster(t: &Transform, src: &[u8], dst: &mut [u8]) -> Option<()> {
+    t.convert_u8(src, 4, dst, 4, false).ok()?;
+    let rgb = t.inputs() == 3;
+    let mut exact_axis = [None; 256];
+    for (input, output) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+        let [r, g, b, k] = *input;
+        let value = match rgb {
+            true if r == g && g == b => r,
+            false if r == 0 && g == 0 && b == 0 => k,
+            _ => continue,
+        };
+        let entry = &mut exact_axis[usize::from(value)];
+        if entry.is_none() {
+            let normalized = input.map(|v| f32::from(v) / 255.0);
+            let inks = convert_one(t, &normalized[..t.inputs()])?;
+            *entry = Some(inks.map(|ink| (ink * 255.0).round() as u8));
+        }
+        *output = (*entry)?;
+    }
+    Some(())
 }
 
 /// One colour through `t` into CMYK; `None` when it can't convert.
 fn convert_one(t: &Transform, src: &[f32]) -> Option<[f32; 4]> {
     let mut out = [0.0f32; 4];
-    t.convert_f32(src, src.len(), &mut out, 4, false).ok()?;
+    t.eval(src, &mut out).ok()?;
     Some(out.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }))
 }
 
@@ -282,6 +307,35 @@ mod tests {
             assert!((f32::from(*t) - e * 255.0).abs() <= 3.0, "{px:?} vs {moved:?}");
         }
         assert!(keep.cmyk_transform(None).is_none());
+    }
+
+    #[test]
+    fn neutral_ramps_follow_the_destination_profile_at_every_byte_value() {
+        let conv = converter(ColorConversion::Destination, designcraft_color::cms::GENERIC_CMYK);
+        let working = converter(ColorConversion::Destination, "");
+        let rgb = image::RgbaImage::from_fn(256, 2, |x, y| image::Rgba([x as u8, x as u8, x as u8, (y * 255) as u8]));
+        let cmyk: Vec<u8> = (0..=255).flat_map(|k| [0, 0, 0, k]).collect();
+        let transform = conv.cmyk_transform(None).unwrap();
+        let k_ramp = convert_inks(&transform, CmykRaster { width: 256, height: 1, cmyk, alpha: None }).unwrap();
+        for converter in [&working, &conv] {
+            let out = converter.rgb_raster(&rgb).unwrap();
+            let (transparent, opaque) = out.cmyk.split_at(256 * 4);
+            assert_eq!(transparent, opaque);
+            assert_eq!(out.alpha.unwrap(), [vec![0; 256], vec![255; 256]].concat());
+            assert_ramp_matches_profile(&converter.image_rgb, transparent, |v| [v, v, v, 0.0]);
+        }
+        assert_ramp_matches_profile(&transform, &k_ramp.cmyk, |v| [0.0, 0.0, 0.0, v]);
+    }
+
+    fn assert_ramp_matches_profile(t: &Transform, samples: &[u8], input: impl Fn(f32) -> [f32; 4]) {
+        for (i, pixel) in samples.as_chunks::<4>().0.iter().enumerate() {
+            let input = input(i as f32 / 255.0);
+            let mut expected = [0.0; 4];
+            t.eval(&input[..t.inputs()], &mut expected).unwrap();
+            for (sample, expected) in pixel.iter().zip(expected) {
+                assert!((f32::from(*sample) - expected.clamp(0.0, 1.0) * 255.0).abs() <= 0.51, "input {i}: {pixel:?}");
+            }
+        }
     }
 
     /// A working CMYK named after a profile the built-in one stands in for is that profile: the

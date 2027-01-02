@@ -111,33 +111,42 @@ pub(crate) fn has_entry(dict: &Dict<'_>, key: &[u8]) -> bool {
 
 /// Validates the cross-reference chain, rejects encrypted trailers, and returns `(prev, trailer, size)`.
 fn trailer_and_size<'a>(bytes: &'a [u8], damaged: fn() -> PdfError, encrypted: fn() -> PdfError) -> Result<(usize, Dict<'a>, i32)> {
-    let at = crate::transitions::rfind(bytes, b"startxref").ok_or_else(damaged)?;
-    let tail = std::str::from_utf8(bytes.get(at..).ok_or_else(damaged)?).map_err(|_| damaged())?;
-    let prev = crate::transitions::int_after(tail, "startxref").ok_or_else(damaged)?;
+    let prev = last_xref(bytes).ok_or_else(damaged)?;
+    if encrypted_chain(bytes, prev).ok_or_else(damaged)? {
+        return Err(encrypted());
+    }
     let trailer = trailer_at(bytes, prev).ok_or_else(damaged)?;
-    // Never write decrypted objects into an encrypted file. An earlier update's trailer can
-    // carry the encryption, so follow the (bounded, acyclic) Prev chain to its end.
-    let mut offset = Some(prev);
-    let mut visited = std::collections::HashSet::new();
-    for _ in 0..32 {
-        let Some(at) = offset else { break };
-        if !visited.insert(at) {
-            return Err(damaged());
-        }
-        let section = trailer_at(bytes, at).ok_or_else(damaged)?;
-        if has_entry(&section, b"Encrypt") {
-            return Err(encrypted());
-        }
-        offset = section.get::<usize>(b"Prev");
-        if offset.is_none() && has_entry(&section, b"Prev") {
-            return Err(damaged());
-        }
-    }
-    if offset.is_some() {
-        return Err(damaged());
-    }
     let size = trailer.get::<i32>(b"Size").filter(|n| *n > 0).ok_or_else(damaged)?;
     Ok((prev, trailer, size))
+}
+
+fn last_xref(bytes: &[u8]) -> Option<usize> {
+    let at = crate::transitions::rfind(bytes, b"startxref")?;
+    crate::transitions::int_after(std::str::from_utf8(bytes.get(at..)?).ok()?, "startxref")
+}
+
+/// Unknown for a damaged or overlong chain. Writers must fail closed in that case.
+pub(crate) fn trailer_encryption(bytes: &[u8]) -> Option<bool> {
+    encrypted_chain(bytes, last_xref(bytes)?)
+}
+
+// An earlier revision can carry the encryption, so follow the bounded, acyclic Prev chain.
+fn encrypted_chain(bytes: &[u8], mut at: usize) -> Option<bool> {
+    let mut visited = HashSet::new();
+    for _ in 0..32 {
+        if !visited.insert(at) {
+            return None;
+        }
+        let section = trailer_at(bytes, at)?;
+        if has_entry(&section, b"Encrypt") {
+            return Some(true);
+        }
+        if !has_entry(&section, b"Prev") {
+            return Some(false);
+        }
+        at = section.get::<usize>(b"Prev")?;
+    }
+    None
 }
 
 /// Validates an unencrypted PDF's trailer chain and returns its trailer `/Size`.
@@ -216,12 +225,37 @@ pub(crate) fn append(bytes: &[u8], changes: &[(ObjectIdentifier, Vec<u8>)], root
     )
 }
 
+/// Placing page artwork leaves the source catalog's output intents behind.
+/// Inspect their dictionaries while the source is open, without decoding ink streams.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SpotMetadata {
+    pub spectral: bool,
+    pub mixing: bool,
+}
+
+impl SpotMetadata {
+    fn from_catalog(root: &Dict<'_>) -> Self {
+        let mut metadata = Self::default();
+        if let Some(intents) = root.get::<Array<'_>>(b"OutputIntents") {
+            for intent in intents.iter::<Dict<'_>>() {
+                metadata.spectral |= intent.get::<Dict<'_>>(b"SpectralData").is_some();
+                metadata.mixing |= intent.get::<Dict<'_>>(b"MixingHints").is_some();
+                if metadata.spectral && metadata.mixing {
+                    break;
+                }
+            }
+        }
+        metadata
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Variant {
     pub data: Arc<Vec<u8>>,
     pub hidden: Vec<ObjectIdentifier>,
     pub warning: Option<String>,
     pub has_optional_content: bool,
+    pub spot: SpotMetadata,
 }
 
 /// The placed PDF with its layer choice applied: `None` keeps the file's own default
@@ -231,6 +265,7 @@ pub(crate) fn prepare(bytes: &Arc<Vec<u8>>, choice: Option<&[String]>) -> Result
     let pdf = Pdf::new(bytes.clone()).map_err(|_| invalid())?;
     let xref = pdf.xref();
     let root = xref.get::<Dict<'_>>(xref.root_id()).ok_or_else(invalid)?;
+    let spot = SpotMetadata::from_catalog(&root);
     // A null value, literal or referenced, is the same as no entry.
     if matches!(root.get::<Object<'_>>(b"OCProperties"), None | Some(Object::Null(_))) {
         let has_optional_content = pdf
@@ -240,7 +275,7 @@ pub(crate) fn prepare(bytes: &Arc<Vec<u8>>, choice: Option<&[String]>) -> Result
         if !hidden.is_empty() {
             return Err(missing_layer());
         }
-        return Ok(Variant { data: bytes.clone(), hidden: Vec::new(), warning: None, has_optional_content });
+        return Ok(Variant { data: bytes.clone(), hidden: Vec::new(), warning: None, has_optional_content, spot });
     }
     let properties = root.get::<Dict<'_>>(b"OCProperties").ok_or_else(invalid)?;
     let mut groups = references(&properties, b"OCGs")?;
@@ -312,7 +347,7 @@ pub(crate) fn prepare(bytes: &Arc<Vec<u8>>, choice: Option<&[String]>) -> Result
     effective.dedup();
     let data = if changes.is_empty() { bytes.clone() } else { Arc::new(append(bytes, &changes, xref.root_id())?) };
     let warning = layer_warning(fallback, incomplete, renamed);
-    Ok(Variant { data, hidden: effective, warning, has_optional_content: true })
+    Ok(Variant { data, hidden: effective, warning, has_optional_content: true, spot })
 }
 
 /// Whether the layer called `name` is one of the `hidden` choices. Each choice it matches is

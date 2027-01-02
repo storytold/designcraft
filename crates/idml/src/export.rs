@@ -189,12 +189,17 @@ impl<'a> Ex<'a> {
         self.swatch_ids.insert(swatch::PAPER.into(), "Color/Paper".into());
         self.swatch_ids.insert(swatch::BLACK.into(), "Color/Black".into());
         self.swatch_ids.insert(swatch::REGISTRATION.into(), "Color/Registration".into());
-        for s in &self.d.swatches {
+        for (index, s) in self.d.swatches.iter().enumerate() {
             if self.swatch_ids.contains_key(&s.name) {
                 continue;
             }
+            // Some readers treat a name-derived tint reference as the base colour. Use an
+            // opaque ID and keep the original spelling in the Tint's Name attribute.
+            if matches!(s.value, SwatchValue::Tint { .. }) {
+                self.swatch_ids.insert(s.name.clone(), format!("Tint/{}", uid(index as u64)));
+                continue;
+            }
             let kind = match s.value {
-                SwatchValue::Tint { .. } => "Tint",
                 SwatchValue::Gradient { .. } => "Gradient",
                 SwatchValue::None => "Swatch",
                 _ => "Color",

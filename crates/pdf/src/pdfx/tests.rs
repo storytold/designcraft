@@ -890,3 +890,220 @@ fn a_page_without_a_trim_box_fails_wherever_it_is_stored() {
     assert!(trim(&tiny_pdf("", "")));
     assert!(!trim(&tiny_pdf("/TrimBox[5 5 95 95]", "")));
 }
+
+#[test]
+fn interpolation_is_an_image_setting_even_with_comments_or_inline_abbreviations() {
+    let flagged = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|issue| issue.contains("interpolation"));
+    let image = tiny_pdf_with(
+        "/Resources<</XObject<</Im 6 0 R>>>>",
+        "/Im Do",
+        "<</Subtype /Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate % comment\n true/Length 1>>\nstream\nx\nendstream",
+    );
+    assert!(flagged(&image));
+    let inline = tiny_pdf("/Resources<<>>", "q BI /W 1 /H 1 /CS /G /BPC 8 /I true /F /AHx ID 80> EI Q");
+    assert!(flagged(&inline));
+    assert!(!flagged(&tiny_pdf("/Resources<<>>", "% /Interpolate true\nq Q")));
+}
+
+#[test]
+fn interpolation_is_checked_in_type3_glyphs() {
+    let text = "BT /Glyphs 12 Tf (a) Tj ET";
+    let glyph = "10 0 d0 /Im Do";
+    for interpolate in [false, true] {
+        let pdf = assemble_x4(
+            &[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<</Glyphs 5 0 R>>>>/Contents 4 0 R>>",
+                &format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+                "<</Type/Font/Subtype /Type3/FontBBox[0 0 10 10]/FontMatrix[0.1 0 0 0.1 0 0]/CharProcs<</a 6 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[10]/Resources<</XObject<</Im 7 0 R>>>>>>",
+                &format!("<</Length {}>>\nstream\n{glyph}\nendstream", glyph.len()),
+                &format!(
+                    "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate {interpolate}/Length 1>>\nstream\nx\nendstream"
+                ),
+            ],
+            "<</Size 8/Root 1 0 R>>",
+        );
+        let issues = check_pdfx4(&pdf);
+        assert!(issues.iter().any(|issue| issue.contains("Type 3 fonts")));
+        assert_eq!(issues.iter().any(|issue| issue.contains("asks for interpolation")), interpolate);
+    }
+}
+
+#[test]
+fn interpolation_revisits_shared_form_at_shallower_glyph_depth() {
+    let prefix = super::MAX_DEPTH - 3;
+    let first_branch = prefix + 5;
+    let form = |resources: &str, content: &str| {
+        format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<<{resources}>>/Length {}>>\nstream\n{content}\nendstream", content.len())
+    };
+    let glyph_text = "BT /Glyphs 12 Tf (a) Tj ET";
+    for (branches, found) in [("/Deep Do".into(), false), (format!("/Deep Do {glyph_text}"), true), (format!("{glyph_text} /Deep Do"), true)] {
+        // Generate both paths from scratch. Two form resource layers on the deep path
+        // match the font and glyph layers on the shallow path, which adds only one
+        // level of scan depth before the shared form.
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Next 5 0 R>>>>/Contents 4 0 R>>".into(),
+            "<</Length 8>>\nstream\n/Next Do\nendstream".into(),
+        ];
+        for id in 5..first_branch - 1 {
+            objects.push(form(&format!("/XObject<</Next {} 0 R>>", id + 1), "/Next Do"));
+        }
+        let deep = first_branch;
+        let inner = deep + 1;
+        let font = inner + 1;
+        let glyph = font + 1;
+        let shared = glyph + 1;
+        let leaf = shared + 1;
+        let image = leaf + 1;
+        let outer_resources = format!("/XObject<</Next {inner} 0 R>>");
+        let inner_resources = format!("/XObject<</Shared {shared} 0 R>>");
+        let glyph_content = "10 0 d0 /Shared Do";
+        objects.extend([
+            form(&format!("/XObject<</Deep {deep} 0 R>>/Font<</Glyphs {font} 0 R>>"), &branches),
+            form(&outer_resources, "/Next Do"),
+            form(&inner_resources, "/Shared Do"),
+            format!("<</Type/Font/Subtype/Type3/FontBBox[0 0 10 10]/FontMatrix[0.1 0 0 0.1 0 0]/CharProcs<</a {glyph} 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[10]/Resources<<{outer_resources}>>>>"),
+            format!("<</Resources<<{inner_resources}>>/Length {}>>\nstream\n{glyph_content}\nendstream", glyph_content.len()),
+            form(&format!("/XObject<</Leaf {leaf} 0 R>>"), "/Leaf Do"),
+            form(&format!("/XObject<</Im {image} 0 R>>"), "/Im Do"),
+            "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into(),
+        ]);
+        let pdf = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
+        let issues = check_pdfx4(&pdf);
+        assert_eq!(issues.iter().any(|issue| issue.contains("asks for interpolation")), found, "{branches}: {issues:?}");
+        assert_eq!(issues.iter().any(|issue| issue.contains("interpolation") && issue.contains("incomplete")), !found, "{branches}: {issues:?}");
+    }
+}
+
+#[test]
+fn encryption_is_a_trailer_entry_not_page_text() {
+    let encrypted = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|issue| issue.contains("encrypted"));
+    assert!(!encrypted(&tiny_pdf("/Resources<<>>", "% /Encrypt\nq Q")));
+    let objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 0/Kids[]>>", "<<>>"];
+    assert!(!encrypted(&assemble_x4(&objects, "<</Size 4/Root 1 0 R/Encrypt null>>")));
+    assert!(encrypted(&assemble_x4(&objects, "<</Size 4/Root 1 0 R/Encrypt 3 0 R>>")));
+}
+
+#[test]
+fn destination_profile_must_resolve_to_a_stream() {
+    for (profile, missing) in [("null", true), ("99 0 R", true), ("<</N 4>>", true), ("4 0 R", false)] {
+        let pdf = assemble_x4(
+            &[
+                &format!("<</Type/Catalog/Pages 2 0 R/OutputIntents[<</S/GTS_PDFX/DestOutputProfile {profile}>>]>>"),
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>",
+                "<</N 4/Length 3>>\nstream\nicc\nendstream",
+            ],
+            "<</Size 5/Root 1 0 R>>",
+        );
+        assert_eq!(check_pdfx4(&pdf).iter().any(|issue| issue.contains("no destination profile")), missing, "{profile}");
+    }
+}
+
+#[test]
+fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() {
+    // A generated chain of forms, with one interpolated grey image at the bottom.
+    let limit = super::MAX_DEPTH;
+    // At one past the limit the last form is skipped unless the page also draws
+    // it directly. Both paint orders must give the same preflight result.
+    for (depth, content, leaf_resources, found, complete) in [
+        (limit, "/X Do", None, true, true),
+        (limit + 1, "/X Do", None, false, false),
+        (limit + 1, "/X Do /Leaf Do", None, true, true),
+        (limit + 1, "/Leaf Do /X Do", None, true, true),
+        // Drawing the leaf directly cannot resolve a skipped parent.
+        (limit + 2, "/X Do /Leaf Do", None, true, false),
+        // The leaf inherits /Im from the last parent. The page has no /Im,
+        // so the direct call cannot vouch for the skipped image.
+        (limit + 1, "/X Do /Leaf Do", Some(""), false, false),
+        (limit + 1, "/Leaf Do /X Do", Some(""), false, false),
+        // A resources dictionary can still fall back to the caller for a missing name.
+        (limit + 1, "/X Do /Leaf Do", Some("/Resources<<>>"), false, false),
+        (limit + 1, "/Leaf Do /X Do", Some("/Resources<<>>"), false, false),
+        (limit + 1, "/X Do /Leaf Do", Some("/Resources<</XObject<</Other 5 0 R>>>>"), false, false),
+        (limit + 1, "/Leaf Do /X Do", Some("/Resources<</XObject<</Other 5 0 R>>>>"), false, false),
+    ] {
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</X 5 0 R/Leaf {} 0 R>>>>/Contents 4 0 R>>", depth + 4),
+            format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+        ];
+        for i in 0..depth {
+            objects.push(format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream", i + 6));
+        }
+        if let Some(resources) = leaf_resources {
+            objects[depth + 2] = format!(
+                "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R/Im {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream",
+                depth + 4,
+                depth + 5
+            );
+            objects[depth + 3] = format!("<</Subtype/Form/BBox[0 0 10 10]{resources}/Length 6>>\nstream\n/Im Do\nendstream");
+        }
+        objects.push(
+            "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into(),
+        );
+        let pdf = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
+        let issues = check_pdfx4(&pdf);
+        assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), found, "{content}: {issues:?}");
+        assert_eq!(issues.iter().any(|i| i.contains("interpolation") && i.contains("incomplete")), !complete, "{content}: {issues:?}");
+    }
+}
+
+#[test]
+fn shared_form_uses_each_callers_image_resources() {
+    // The same /Im name in the shared form paints a different image under each parent.
+    for content in ["/A Do /B Do", "/B Do /A Do", "/A Do /A Do"] {
+        let pdf = assemble_x4(
+            &[
+                "<</Type/Catalog/Pages 2 0 R/OutputIntents[<</S/GTS_PDFX/DestOutputProfile 4 0 R>>]>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</A 6 0 R/B 7 0 R>>>>/Contents 5 0 R>>",
+                "<</N 4/Length 3>>\nstream\nicc\nendstream",
+                &format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+                "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</S 8 0 R/Im 9 0 R>>>>/Length 5>>\nstream\n/S Do\nendstream",
+                "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</S 8 0 R/Im 10 0 R>>>>/Length 5>>\nstream\n/S Do\nendstream",
+                "<</Subtype/Form/BBox[0 0 10 10]/Length 6>>\nstream\n/Im Do\nendstream",
+                "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Length 1>>\nstream\nx\nendstream",
+                "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Interpolate true/Length 3>>\nstream\nrgb\nendstream",
+            ],
+            "<</Size 11/Root 1 0 R>>",
+        );
+        let issues = check_pdfx4(&pdf);
+        let draws_rgb = content.contains("/B");
+        assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), draws_rgb, "{content}: {issues:?}");
+        assert_eq!(issues.iter().any(|i| i.contains("an RGB image")), draws_rgb, "{content}: {issues:?}");
+    }
+}
+
+#[test]
+fn equivalent_form_scopes_do_not_exhaust_the_interpolation_scan() {
+    // Two sibling forms at every level share the same two children. Counting each
+    // path separately would exhaust the context budget before the page is complete.
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</A 5 0 R/B 6 0 R>>>>/Contents 4 0 R>>".into(),
+        "<</Length 11>>\nstream\n/A Do /B Do\nendstream".into(),
+    ];
+    for level in 0..super::MAX_DEPTH {
+        let next = objects.len() + 3;
+        let (names, draw) = if level + 1 == super::MAX_DEPTH {
+            (format!("/Im {next} 0 R"), "/Im Do")
+        } else {
+            (format!("/A {next} 0 R/B {} 0 R", next + 1), "/A Do /B Do")
+        };
+        let form = format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<<{names}>>>>/Length {}>>\nstream\n{draw}\nendstream", draw.len());
+        objects.extend([form.clone(), form]);
+    }
+    objects
+        .push("<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into());
+    let bytes = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
+    let pdf = craft_pdf::syntax::Pdf::new(bytes).unwrap();
+    let (interpolation, _, issues) = super::content_issues(Some(&pdf));
+    assert!(interpolation);
+    assert!(issues.is_empty(), "{issues:?}");
+}

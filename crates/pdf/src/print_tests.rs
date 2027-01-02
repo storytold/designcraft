@@ -770,3 +770,28 @@ fn striped_strokes_export_arrowheads_and_aligned_gaps_as_on_screen() {
     assert_eq!(gap(StrokeAlign::Inside), 0);
     assert_eq!(gap(StrokeAlign::Outside), 0);
 }
+
+#[test]
+fn x4_preserve_numbers_keeps_device_inks_under_the_output_intent() {
+    let opts = PdfOptions {
+        standard: crate::Standard::PdfX4,
+        output: crate::OutputSettings { conversion: crate::ColorConversion::PreserveNumbers, ..Default::default() },
+        ..Default::default()
+    };
+    let bytes = export_pdf(&transparent_doc(), &Cache::new(), &opts).unwrap();
+    assert_eq!(output_intent(&bytes).unwrap().profile, craft_cms::builtin::COATED_FOGRA39_ICC);
+    assert!(crate::default_cmyk::uses_device_cmyk(&bytes).unwrap());
+    let pdf = Pdf::new(bytes).unwrap();
+    let resources = pdf.pages()[0].resources();
+    assert!(default_cmyk_profile(resources).is_none(), "the page would remap device inks");
+    let mut forms = 0;
+    for name in resources.x_objects.keys() {
+        let xo = resources.get_x_object(&name).unwrap();
+        if xo.dict().get::<Name>(b"Subtype").as_deref() == Some(b"Form") {
+            forms += 1;
+            let scope = craft_pdf::syntax::page::Resources::from_scope(xo.dict().get::<Dict>(b"Resources"), resources.clone());
+            assert!(default_cmyk_profile(&scope).is_none(), "a nested form would remap device inks");
+        }
+    }
+    assert!(forms > 0);
+}

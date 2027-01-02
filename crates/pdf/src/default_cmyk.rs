@@ -26,7 +26,7 @@ const MAX_DEPTH: usize = 32;
 const MAX_ID_PROBES: usize = 65_536;
 
 /// Maximum `scan_stream` invocations across a document before aborting `CmykScan`.
-const MAX_SCAN_STREAMS: usize = 65_536;
+pub(crate) const MAX_SCAN_STREAMS: usize = 65_536;
 
 fn damaged() -> PdfError {
     PdfError::Write("the exported PDF could not be updated with a DefaultCMYK profile cleanly".into())
@@ -403,7 +403,11 @@ fn is_device_cmyk(cs: &Object<'_>, res: &Resources<'_>, depth: usize) -> Result<
     }
 }
 
-type ResourceLayer<'a> = [&'a [u8]; 6];
+pub(crate) type ResourceLayer<'a> = [&'a [u8]; 6];
+
+pub(crate) fn resource_layer<'a>(r: &Resources<'a>) -> ResourceLayer<'a> {
+    [r.color_spaces.data(), r.shadings.data(), r.patterns.data(), r.ext_g_states.data(), r.x_objects.data(), r.fonts.data()]
+}
 
 #[derive(Hash, PartialEq, Eq)]
 struct StreamKey<'a> {
@@ -416,7 +420,7 @@ impl<'a> StreamKey<'a> {
         let mut resources = Vec::new();
         let mut cur = Some(res);
         while let Some(r) = cur {
-            resources.push([r.color_spaces.data(), r.shadings.data(), r.patterns.data(), r.ext_g_states.data(), r.x_objects.data(), r.fonts.data()]);
+            resources.push(resource_layer(r));
             cur = r.parent();
         }
         Self { id, resources }
