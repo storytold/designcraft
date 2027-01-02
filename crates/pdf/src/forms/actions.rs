@@ -11,7 +11,7 @@ use craft_pdf::cos::{self, Dict, ObjRef, Object, PdfString, Stream};
 use designcraft_compose::Cache;
 use designcraft_doc::{Button, ButtonAction, ButtonEvent, Document, ExportTarget, Item, ItemId, ViewZoom, Zoom};
 
-use super::visit;
+use super::{names, visit};
 use crate::export::Sheet;
 
 /// Push-button field flag (ISO 32000-1 Table 226).
@@ -420,9 +420,9 @@ fn appended(pdf: &cos::Document, d: &Dict, key: &[u8], entries: &[ObjRef]) -> Ve
 }
 
 /// Add the buttons of the exported pages as push-button fields with their actions, and the
-/// actions of form fields to their widgets (`fields`: each field's item, sheet index and widget
-/// object number). `None` when the file's structure can't be read.
-pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], fields: &[(ItemId, usize, u32)]) -> Option<Vec<u8>> {
+/// actions of form fields to their widgets (`fields`: each field's item, sheet index, widget
+/// object number and full name in the file). `None` when the file's structure can't be read.
+pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], fields: &[(ItemId, usize, u32, &str)]) -> Option<Vec<u8>> {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     if super::unreadable_tests::failing_buttons() {
         return None;
@@ -440,7 +440,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
             None => buttons.push((it, vec![(pi, r)])),
         }
     });
-    let field_actions = fields.iter().any(|(id, _, _)| items.get(id).is_some_and(|it| it.button.is_some() || it.hidden_until_triggered));
+    let field_actions = fields.iter().any(|(id, ..)| items.get(id).is_some_and(|it| it.button.is_some() || it.hidden_until_triggered));
     if buttons.is_empty() && !field_actions {
         return Some(pdf.to_vec());
     }
@@ -450,25 +450,18 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
     let catalog = file.dict(&Object::Ref(root))?;
     let pages = page_refs(&file, &catalog)?;
 
-    // Field names: form fields keep theirs; a button takes its own name, made unique among the
-    // fields and the other buttons. A period in `/T` separates the levels of the field hierarchy,
-    // so a viewer would look for a Hide target named "a.b" as field "b" under "a": it becomes "_".
+    // Field names: form fields have the full names they were written under; a button takes its own
+    // name, made unique among the roots of the field tree, buttons among them. A period separates
+    // the levels of the tree and a button is a root, so a period in its name becomes "_".
     let mut names: HashMap<ItemId, String> = HashMap::new();
     let mut taken: HashSet<String> = HashSet::new();
-    for (id, _, _) in fields {
-        if let Some(f) = items.get(id).and_then(|it| it.form_field.as_ref()) {
-            taken.insert(f.name.clone());
-            names.insert(*id, f.name.clone());
-        }
+    for (id, _, _, name) in fields {
+        taken.insert(names::root_name(name).to_string());
+        names.insert(*id, (*name).to_string());
     }
     for (it, _) in &buttons {
         let base = if it.name.trim().is_empty() { "Button".to_string() } else { it.name.replace('.', "_") };
-        let mut name = base.clone();
-        let mut n = 2;
-        while taken.contains(&name) {
-            name = format!("{base} {n}");
-            n += 1;
-        }
+        let name = names::free_name(&base, &taken);
         taken.insert(name.clone());
         names.insert(it.id, name);
     }
@@ -539,7 +532,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
     }
 
     // Form-field widgets get their events, and start hidden when hidden until triggered.
-    for (id, sheet, widget) in fields {
+    for (id, sheet, widget, _) in fields {
         let Some(it) = items.get(id) else { continue };
         let (release, aa) = it.button.as_ref().map(|b| targets.events(b, *id, *sheet)).unwrap_or_default();
         if release.is_none() && aa.is_empty() && !it.hidden_until_triggered {

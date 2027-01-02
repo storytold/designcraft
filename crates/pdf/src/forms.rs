@@ -11,6 +11,7 @@ use crate::export::Sheet;
 use crate::transitions::{Xref, int_after, object, page_kids, rfind};
 
 pub(crate) mod actions;
+pub(crate) mod names;
 
 /// A field placed on an output page: (page index, PDF rectangle, field, border width, 0 when the
 /// item has no stroke).
@@ -105,15 +106,16 @@ fn pdf_name(s: &str) -> String {
     o
 }
 
-/// A PDF text string: literal for ASCII, UTF-16BE otherwise.
+/// A PDF text string that reads back as `s`: literal for printable ASCII, tabs and line breaks,
+/// UTF-16BE otherwise. A carriage return is escaped, as a raw one reads back as a line feed.
 fn pdf_string(s: &str) -> String {
-    if s.is_ascii() {
+    if s.chars().all(|c| matches!(c, ' '..='~' | '\n' | '\r' | '\t')) {
         let mut o = String::from("(");
         for c in s.chars() {
-            if matches!(c, '(' | ')' | '\\') {
+            if matches!(c, '(' | ')' | '\\' | '\r') {
                 o.push('\\');
             }
-            o.push(c);
+            o.push(if c == '\r' { 'r' } else { c });
         }
         o.push(')');
         return o;
@@ -190,8 +192,9 @@ pub(crate) mod unreadable_tests {
 /// that wasn't written (its page isn't in the file).
 pub(crate) type Widgets = Vec<Option<u32>>;
 
-/// Add `fields` and `media` to `pdf` (page indices in output order), with the widget written for
-/// each field. `None` when the file's structure isn't the simple kind this understands.
+/// Add `fields` (named by [`names::settle`]) and `media` to `pdf` (page indices in output order),
+/// with the widget written for each field. `None` when the file's structure isn't the simple kind
+/// this understands.
 pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option<(Vec<u8>, Widgets)> {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     if unreadable_tests::failing() {
@@ -283,7 +286,7 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
         next += 1;
         put(&mut out, font, b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>");
     }
-    let mut all = Vec::new();
+    let mut tree = names::Tree::default();
     let mut widgets = Vec::with_capacity(fields.len());
     for (page, r, f, bw) in fields {
         let Some(&page_ref) = kids.get(*page) else {
@@ -294,10 +297,10 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
         let fs = if f.font_size > 0.0 { f.font_size } else { 0.0 };
         let (bc, bs) = if *bw > 0.0 { ("/BC[0.45 0.45 0.45]", format!("/BS<</W {bw:.2}>>")) } else { ("", "/BS<</W 0>>".to_string()) };
-        let common = format!(
-            "/Type/Annot/Subtype/Widget/T{}/Rect{rect}/F 4/P {page_ref} 0 R/MK<<{bc}/BG[1 1 1]>>{bs}/DA(/Helv {fs:.1} Tf 0 g)",
-            pdf_string(&f.name)
-        );
+        let fid = next;
+        next += 1;
+        let named = tree.add(&f.name, fid, &mut next);
+        let common = format!("/Type/Annot/Subtype/Widget{named}/Rect{rect}/F 4/P {page_ref} 0 R/MK<<{bc}/BG[1 1 1]>>{bs}/DA(/Helv {fs:.1} Tf 0 g)");
         let req = if f.required { 2 } else { 0 };
         let body = match f.kind {
             FieldKind::TextField => {
@@ -337,11 +340,8 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
             }
             FieldKind::Signature => format!("<<{common}/FT/Sig>>"),
         };
-        let fid = next;
-        next += 1;
         put(&mut out, fid, body.as_bytes());
         per_page[*page].push(fid);
-        all.push(fid);
         widgets.push(u32::try_from(fid).ok());
     }
     // Pages list their widgets.
@@ -369,10 +369,15 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
         }
     }
     // The catalog's form.
-    if !all.is_empty() {
-        let refs: Vec<String> = all.iter().map(|i| format!("{i} 0 R")).collect();
+    if !tree.roots.is_empty() {
+        for (id, body) in tree.holders() {
+            put(&mut out, id, body.as_bytes());
+        }
         let close = cat.rfind(">>")?;
-        let acro = format!("/AcroForm<</Fields[{}]/NeedAppearances true/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv {font} 0 R>>>>>>", refs.join(" "));
+        let acro = format!(
+            "/AcroForm<</Fields[{}]/NeedAppearances true/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv {font} 0 R>>>>>>",
+            names::references(&tree.roots)
+        );
         put(&mut out, root, format!("{}{acro}{}", cat[..close].trim(), &cat[close..]).trim().as_bytes());
     }
     let xref_at = out.len();

@@ -7,6 +7,7 @@ mod blank_pages_support;
 mod blank_pages;
 mod booklet;
 mod button_actions;
+mod form_field_names;
 mod gradient_color_spaces;
 mod guides;
 mod image_colour;

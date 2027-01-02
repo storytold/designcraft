@@ -287,13 +287,13 @@ fn add_form_fields(
         warnings.push(format!("{}: form fields and media were left out", opts.standard.label()));
         return true;
     }
-    let fields = if hide_field_text {
-        fields
+    let (fields, renamed) = if hide_field_text {
+        crate::forms::names::settle(fields)
     } else {
         if !fields.is_empty() {
             warnings.push("form fields couldn't be added to this PDF; their frame text is drawn instead".into());
         }
-        Vec::new()
+        Default::default()
     };
     if fields.is_empty() && media.is_empty() && !buttons {
         return true;
@@ -306,7 +306,7 @@ fn add_form_fields(
                     .into_iter()
                     .zip(&fields)
                     .zip(widgets)
-                    .filter_map(|((id, f), w)| Some((id, f.0, w?)))
+                    .filter_map(|((id, f), w)| Some((id, f.0, w?, f.2.name.as_str())))
                     .collect();
                 match crate::forms::actions::add(bytes, doc, cache, sheets, &placed) {
                     Some(b) => *bytes = b,
@@ -315,6 +315,7 @@ fn add_form_fields(
                     None => return false,
                 }
             }
+            warnings.extend(renamed);
             true
         }
         None => {
