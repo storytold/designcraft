@@ -1991,7 +1991,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Cover Image:", "Obraz okładki:"),
     ("Delete Preset", "Usuń ustawienie"),
     ("Destination", "Miejsce docelowe"),
-    ("Destination:", "Miejsce docelowe:"),
+    ("Destination:", "Profil docelowy:"),
     ("Downsampling:", "Zmniejszanie rozdzielczości:"),
     ("Duplicate version", "Powiel wersję"),
     ("Enable Color Management", "Włącz zarządzanie kolorem"),
