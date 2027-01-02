@@ -1,5 +1,6 @@
 use super::cell::{Cell, Column, Row, RowKind, TableOptions};
 use super::{CharFormat, Deserialize, ParaFormat, Serialize, Story, StoryId, Table};
+use crate::story::CharRun;
 
 /// A rectangular range of cells (inclusive).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +68,45 @@ impl Table {
             }
         }
         t
+    }
+
+    /// Gives each cell's text the character runs of the slice of `src` it was cut from: `slices`
+    /// holds the byte ranges of the strings [`Table::from_strings`] got, row by row. An empty cell
+    /// takes the format of the character its slice stands before (the separator or return that ended
+    /// it); the padding of a short row has no slice and keeps the format it has. A cell whose text is
+    /// not as long as its slice keeps the format it has. No cell takes a tracked-change mark.
+    pub fn adopt_runs(&mut self, src: &Story, slices: &[Vec<std::ops::Range<usize>>]) {
+        let runs: Vec<_> = src.runs().collect();
+        for (r, c) in self.positions() {
+            let Some(cell) = self.cell_mut(r, c) else { continue };
+            if let Some(slice) = slices.get(r).and_then(|row| row.get(c)).filter(|s| s.len() == cell.text.len() && s.end <= src.len()) {
+                let first = runs.partition_point(|(run, _)| run.end <= slice.start);
+                if slice.is_empty() {
+                    if let Some((_, format)) = runs.get(first).or(runs.last()) {
+                        cell.text.chars = vec![CharRun { len: 0, format: (*format).clone() }];
+                    }
+                } else {
+                    cell.text.chars = runs
+                        .iter()
+                        .skip(first)
+                        .take_while(|(run, _)| run.start < slice.end)
+                        .map(|(run, format)| CharRun { len: run.end.min(slice.end) - run.start.max(slice.start), format: (*format).clone() })
+                        .collect();
+                }
+            }
+            // No command lists or resolves a tracked change in a cell, so a deletion would be hidden
+            // text there with no way to bring it back.
+            for run in &mut cell.text.chars {
+                run.format.over.change = None;
+            }
+            cell.text.chars.dedup_by(|run, kept| {
+                let same = run.format == kept.format;
+                if same {
+                    kept.len += run.len;
+                }
+                same
+            });
+        }
     }
 
     pub fn nrows(&self) -> usize {

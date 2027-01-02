@@ -872,6 +872,116 @@ fn convert_text_to_table_with_indesigns_separators() {
     assert_eq!(s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text, "Plum,80%\tSunset,45%\nAfter");
 }
 
+/// A word keeps its own size and character style in the cell it lands in, whatever cut the text, and
+/// a stretch of formatting that runs over a separator keeps its part in each cell.
+#[test]
+fn text_turned_to_a_table_keeps_the_formatting_inside_it() {
+    let (mut s, sid, _) = session_with_frame();
+    s.execute("style.character.create", &json!({"name": "Term", "chars": {"fontStyle": "Bold"}})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // Every letter occurs once, so it finds its format in the text and in the cells.
+    let letters = |st: &doc::Story| -> std::collections::BTreeMap<char, doc::CharFormat> {
+        st.text.char_indices().filter(|(_, c)| c.is_alphabetic() || *c == doc::FOOTNOTE_REF).map(|(i, c)| (c, st.format_after(i).clone())).collect()
+    };
+    for (col, row, p) in [
+        ("\t", "\n", json!({"columnSeparator": "tab"})),
+        (", ", "\n", json!({"columnSeparator": "comma"})),
+        ("\n", "\n", json!({"columnSeparator": "paragraph", "rowSeparator": "paragraph", "columns": 2})),
+        (" | ", "§;", json!({"columnSeparator": " | ", "rowSeparator": "§;"})),
+    ] {
+        let text = format!("ab ç{col} def{row}ghi{col}jkl");
+        s.execute("story.setText", &json!({"story": sid, "text": format!("{text}\nW")})).unwrap();
+        let mut format = |from: char, to: char, command: &str, p: Value| {
+            let (a, b) = (text.find(from).unwrap(), text.find(to).unwrap());
+            s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": b})).unwrap();
+            s.execute(command, &p).unwrap();
+        };
+        format('ç', 'e', "type.char", json!({"attrs": {"size": 33}}));
+        format('h', 'i', "style.character.apply", json!({"name": "Term"}));
+        format('k', 'l', "type.char", json!({"attrs": {"size": 20}}));
+        s.edit(|d, _| {
+            d.story_mut(doc::StoryId(sid)).unwrap().insert_note(1, "Note", doc::ParaFormat::default()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let (before, stories) = (story(&s), s.doc().unwrap().doc.stories.clone());
+        let from = letters(&before);
+        assert!(from[&'ç'] != from[&'a'] && from[&'h'] != from[&'g'] && from[&'k'] != from[&'j'], "{from:?}");
+
+        let end = before.len() - "\nW".len();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": end})).unwrap();
+        let id = s.execute("table.convertFromText", &p).unwrap()["table"].as_u64().unwrap();
+        check(&s);
+        let t = table_for(&s, sid, id).clone();
+        assert_eq!((t.nrows(), t.ncols()), (2, 2), "{p}");
+        let mut cells: std::collections::BTreeMap<_, _> = t.cells.iter().flat_map(|c| letters(&c.text)).collect();
+        cells.insert('W', from[&'W'].clone());
+        assert_eq!(cells, from, "{p}");
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories, stories, "{p}: undone");
+        s.execute("edit.redo", &json!({})).unwrap();
+        // Back to text, every character is there again.
+        s.execute("table.convertToText", &json!({"table": id, "columnSeparator": "tab"})).unwrap();
+        check(&s);
+        assert_eq!(story(&s).text, format!("a{}b ç\tdef\nghi\tjkl\nW", doc::FOOTNOTE_REF), "{p}");
+    }
+}
+
+/// Cells without text: an empty one takes the format at its place, the padding of a short row the
+/// text's first format.
+#[test]
+fn empty_cells_of_text_turned_to_a_table_take_a_format_to_type_in() {
+    let (mut s, sid, _) = session_with_frame();
+    let text = "a\t\tb\nc";
+    s.execute("story.setText", &json!({"story": sid, "text": text})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 1, "focus": 4})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"size": 33}})).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": text.len()})).unwrap();
+    let id = s.execute("table.convertFromText", &json!({})).unwrap()["table"].as_u64().unwrap();
+    check(&s);
+    let t = table_for(&s, sid, id).clone();
+    let size = |r, c| t.cell(r, c).unwrap().text.format_after(0).over.size;
+    assert_eq!(size(0, 1), size(0, 2), "empty cell");
+    assert_eq!(size(1, 1), size(0, 0), "padding");
+    assert_ne!(size(0, 1), size(1, 1));
+}
+
+/// Words with a tracked change are in their cells with their own formatting and without the mark: no
+/// command reaches a change in a cell, so a deletion would stay hidden there.
+#[test]
+fn tracked_changes_in_text_turned_to_a_table_leave_plain_words() {
+    use doc::ChangeMark::{Deleted, Inserted};
+    let text = "one gone\tnew two\t\tlast";
+    let word = |w: &str| text.find(w).map(|a| a..a + w.len()).unwrap();
+    // The second time the text starts with a deletion, and the separators are deleted too.
+    for deleted in [word("gone"), 0..text.len() - "last".len()] {
+        let (mut s, sid, _) = session_with_frame();
+        s.execute("story.setText", &json!({"story": sid, "text": text})).unwrap();
+        s.edit(|d, _| {
+            let st = d.story_mut(doc::StoryId(sid)).unwrap();
+            st.format_chars(word("gone"), |f| f.over.size = Some(33.0));
+            st.format_chars(word("new"), |f| f.style = "Term".into());
+            st.format_chars(word("new"), |f| f.over.change = Some(Inserted));
+            st.format_chars(deleted.clone(), |f| f.over.change = Some(Deleted));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": text.len()})).unwrap();
+        let id = s.execute("table.convertFromText", &json!({})).unwrap()["table"].as_u64().unwrap();
+        check(&s);
+        let t = table_for(&s, sid, id).clone();
+        assert_eq!(t.cells.iter().map(|c| c.text.text.as_str()).collect::<Vec<_>>(), ["one gone", "new two", "", "last"]);
+        assert!(t.cells.iter().flat_map(|c| c.text.runs()).all(|(_, f)| f.over.change.is_none()), "{deleted:?}: {:?}", t.cells);
+        let format = |c: usize, w: &str| {
+            let cell = &t.cell(0, c).unwrap().text;
+            cell.format_after(cell.text.find(w).unwrap()).clone()
+        };
+        assert!(format(0, "gone").over.size == Some(33.0) && format(0, "one").over.size.is_none());
+        assert!(format(1, "new").style == "Term" && format(1, "two").style != "Term");
+    }
+}
+
 #[test]
 fn caret_placement_in_cells_and_cell_formatting() {
     let (mut s, sid, fid) = session_with_frame();
