@@ -31,6 +31,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = crate::cmd::native_links::for_destination(&st.doc, from, destination);
     let links_changed = linked.is_some();
     let mut saved = linked.unwrap_or_else(|| (*st.doc).clone());
+    let preflight_changed = st.preflight.stamp(&mut saved);
     let left = from.and_then(|from| crate::cmd::buttons::folder_left(from, destination));
     let refs = left.as_deref().and_then(|dir| crate::cmd::buttons::rebase_files(&saved, dir, Some(&path)));
     let refs_changed = refs.is_some();
@@ -49,7 +50,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let proxied = crate::cmd::native_links::with_proxies(&saved, || false);
     let proxies_made = proxied.is_some();
     let saved = proxied.unwrap_or(saved);
-    let changed = links_changed || refs_changed || proxies_made || title_changed || saved.data_merge != st.doc.data_merge;
+    let changed = links_changed || refs_changed || proxies_made || title_changed || preflight_changed || saved.data_merge != st.doc.data_merge;
     let saved = if changed { Arc::new(saved) } else { st.doc.clone() };
     let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
@@ -61,6 +62,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         st.disk_version = Some(disk_version);
+        st.saved_stamp = crate::disk_version::FileStamp::written(&path, &bytes);
     }
     // Images saved as links let go of their bytes; linked files resolve against the new file.
     let doc = crate::cmd::native_links::after_save(&saved, destination).map_or(saved, Arc::new);
@@ -111,6 +113,7 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(title) = title_from_path(destination) {
         copy.title = title;
     }
+    st.preflight.stamp(&mut copy);
     crate::cmd::datamerge::refresh_relative_paths(&mut copy, destination);
     if embed {
         crate::cmd::native_links::embed_linked(&mut copy, "file.saveACopy")?;
@@ -177,6 +180,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.doc()?.path.clone().ok_or_else(|| bad("file.revert", "the document has never been saved"))?;
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let stamp = crate::disk_version::FileStamp::of(&path);
         let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
         let disk_version = crate::disk_version::DiskVersion::read(&path, &bytes)?;
         // As opened again: the fonts beside it now (unchanged files are shared, not read again),
@@ -199,8 +203,11 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         let mut fresh = DocState::new(d, Some(path.clone()));
         fresh.disk_version = Some(disk_version);
+        fresh.saved_stamp = stamp;
         fresh.fonts = fonts;
         fresh.uid = uid;
+        // How the document is preflighted is no part of the edits a revert discards.
+        fresh.preflight = s.doc()?.preflight.clone();
         // The file's ids may be below those this session handed out since it was saved.
         fresh.doc.id_floor.raise(s.doc()?.doc.id_base());
         crate::cmd::native_links::start(&mut fresh, links);

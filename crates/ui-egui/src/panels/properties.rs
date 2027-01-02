@@ -14,6 +14,8 @@ use crate::widgets::{self, FIELD_H, divider, full_width, rule, section, selectio
 use crate::{DesignApp, icons};
 
 mod document;
+#[cfg(test)]
+pub(crate) use document::{margin_target, margins_and_columns};
 mod flex;
 #[cfg(test)]
 mod framework_test_kit;
@@ -32,7 +34,7 @@ use flex::flex_properties;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use links::relink_to_folder;
 pub(crate) use links::{edited_linked_stories, run_update_links};
-pub use links::{info_panel, links_panel, preflight_panel, update_links};
+pub use links::{info_panel, links_panel, update_links};
 #[cfg(test)]
 pub(crate) use object::align_to_icon;
 use object::{align_row, appearance_section, guide_section, object_style_section, quick_actions_object, transform_section, wrap_section};

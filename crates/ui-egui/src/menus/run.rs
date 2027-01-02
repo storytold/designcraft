@@ -1,6 +1,6 @@
 use super::export::{
     download_document, export_book_pdf, export_bytes, export_epub, export_idml, export_images, export_pdf, export_pdf_named, export_png,
-    separations_view,
+    overprint_preview, separations_plate, separations_view,
 };
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
@@ -32,7 +32,7 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
 /// refused, not dropped.
 fn print_booklet_route(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     const DIALOG: [&str; 5] = ["path", "type", "spaceBetween", "paper", "orientation"];
-    const PRINT: [&str; 9] = ["print", "printer", "copies", "collate", "duplex", "scaling", "grayscale", "driverOptions", "dryRun"];
+    const PRINT: [&str; 10] = ["print", "printer", "copies", "collate", "duplex", "scaling", "colorMode", "grayscale", "driverOptions", "dryRun"];
     let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
     if let Some(k) = keys.iter().find(|k| !DIALOG.contains(k) && !PRINT.contains(k)) {
         return Err(format!("app.printBooklet: unknown option `{k}`"));
@@ -69,7 +69,7 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
             let _ = crate::panel_docking::command(app, "window.panel.dock", &json!({"panel": "tabs"}));
         }
     } else {
-        let at = app.canvas_rect.map_or(egui::pos2(300.0, 140.0), |r| r.min + egui::vec2(80.0, 60.0));
+        let at = app.main_canvas_rect().map_or(egui::pos2(300.0, 140.0), |r| r.min + egui::vec2(80.0, 60.0));
         let _ = crate::panel_docking::command(app, "window.panel.float", &json!({"panel": "tabs", "x": at.x, "y": at.y}));
         app.ui.tabs_panel.snap_request = 2;
     }
@@ -159,7 +159,7 @@ pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Resul
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
 /// endnotes, hyphenation exceptions, broken cell style links, stored output settings, removed words,
-/// Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// embedded presets, Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -173,9 +173,19 @@ pub(super) fn guard_idml_loss(
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
         let flag = |k: &str| lost.get(k).and_then(Value::as_bool).unwrap_or(false);
-        if ["editorialNotes", "endnotes", "hyphenationExceptions", "brokenCellLinks", "outputSettings", "inkSettings", "removedWords"]
-            .into_iter()
-            .any(|k| count(k) > 0)
+        if [
+            "editorialNotes",
+            "endnotes",
+            "hyphenationExceptions",
+            "brokenCellLinks",
+            "outputSettings",
+            "inkSettings",
+            "removedWords",
+            "presets",
+            "trapAssignments",
+        ]
+        .into_iter()
+        .any(|k| count(k) > 0)
             || flag("colorProfiles")
             || flag("composeUsing")
         {
@@ -378,6 +388,9 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     if let Some(result) = crate::presets_dialog::command(app, id, p) {
         return Some(result);
     }
+    if let Some(result) = crate::panels::trap_presets::command(app, id, p) {
+        return Some(result);
+    }
     run_ui_part1(app, id, p)
         .or_else(|| run_ui_part2(app, id, p))
         .or_else(|| run_ui_part3(app, id, p))
@@ -530,6 +543,8 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             crate::dialogs::open_epub_export(app);
             Ok(Value::Null)
         }
+        // From the menu, Export to Interactive PDF's options first; with a path, straight to the file.
+        "app.exportInteractivePdf" if p.get("path").is_none_or(Value::is_null) => crate::dialogs::open_interactive_pdf_export(app, p),
         "app.exportInteractivePdf" => {
             let mut q = if p.is_object() { p.clone() } else { json!({}) };
             // Interactive PDF keeps transparency live unless a caller explicitly requests flattening.
@@ -555,6 +570,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         // From the menu, the Print Booklet options first; with a path, straight to the file; with
         // `print`, straight to the printer.
         "app.printBooklet" => print_booklet_route(app, p),
+        "file.printDialog" => crate::dialogs::print_dialog::open_command(app, p),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
@@ -698,8 +714,13 @@ fn open_layout_options(app: &mut DesignApp, id: &str) -> Result<Value, String> {
         let Some(target) = target else { return Err("the document has no parents".into()) };
         crate::panels::pages::open_parent_options(app, &doc, target);
     } else {
+        let page = match crate::canvas::current_page(app) {
+            Some(page) => page,
+            None if !st.editing_parents => 0,
+            None => return Err("select a document page".into()),
+        };
         let layouts = doc.layouts();
-        let k = crate::panels::pages::layout_index(&layouts, crate::canvas::current_page(app).unwrap_or(0));
+        let k = crate::panels::pages::layout_index(&layouts, page);
         crate::panels::pages::open_layout_options(app, &doc, &layouts, k);
     }
     Ok(Value::Null)
@@ -1162,10 +1183,7 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "color.applyGradient" => crate::toolbar::apply_gradient(app),
         "color.applyNone" => crate::toolbar::apply_none(app),
         "view.frameEdges" => flag(&mut app.ui.frame_edges),
-        "view.overprintPreview" => {
-            app.canvas.shown = None;
-            flag(&mut app.ui.overprint_preview)
-        }
+        "view.overprintPreview" => overprint_preview(app, p),
         "view.fastDisplay" | "view.typicalDisplay" | "view.highQualityDisplay" => {
             use designcraft_render::DisplayQuality as Q;
             app.ui.display_quality = match id {
@@ -1265,7 +1283,8 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "view.rotateSpread" => {
-            // Turns the spread in the middle of the view (InDesign's Rotate Spread).
+            // Turns the current spread: the targeted page's, else the one in the middle of the view (InDesign's Rotate
+            // Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
             let Some(st) = app.session.active() else { return Some(Err("no document".into())) };
             let layout = st.canvas_layout();
@@ -1318,18 +1337,39 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.assignProfiles" => crate::dialogs::colormgmt_forms::open_assign_profiles(app),
         "app.imageColorSettings" => crate::dialogs::colormgmt_forms::open_image_color_settings(app),
         "app.inkManager" => crate::ink_manager::open(app),
+        "app.defineProfiles" => {
+            crate::presets_dialog::open(app, crate::preflight_profile_dialog::KIND, p.get("select").and_then(Value::as_str), None)
+        }
+        "app.editPreflightProfile" => crate::preflight_profile_dialog::command(app, p),
+        "app.preflightOptions" => crate::preflight_options_dialog::open(app),
+        "app.preflightBook" => crate::book_preflight::open(app, p),
+        "app.openBookMemberWithErrors" => crate::book_preflight::open_member(app, p),
+        "app.preflightNow" => crate::panels::preflight::check_now(app),
+        "app.preflightRowLimit" => crate::preflight_output::open_row_limit(app),
+        "app.preflightSaveReport" => crate::preflight_output::save_report(app, p),
+        "app.preflightPageRange" => match p.get("text").and_then(Value::as_str) {
+            Some(text) => crate::panels::preflight::set_page_range(app, text).map(|()| Value::Null),
+            None => Err("app.preflightPageRange: missing `text`".into()),
+        },
         "view.separations" => separations_view(app, p),
+        "view.separationsAll"
+        | "view.separationsPlate1"
+        | "view.separationsPlate2"
+        | "view.separationsPlate3"
+        | "view.separationsPlate4"
+        | "view.separationsPlate5"
+        | "view.separationsPlate6"
+        | "view.separationsPlate7" => separations_plate(app, id),
         "view.firstPage" | "view.previousPage" | "view.nextPage" | "view.lastPage" => {
-            let n = app.session.active().map_or(0, |d| d.doc.page_count());
-            if n > 0 {
-                let cur = crate::canvas::current_page(app).unwrap_or(0);
-                let to = match id {
-                    "view.firstPage" => 0,
-                    "view.previousPage" => cur.saturating_sub(1),
-                    "view.nextPage" => cur.saturating_add(1).min(n - 1),
-                    _ => n - 1,
-                };
-                crate::canvas::go_to_page(app, to);
+            use crate::canvas::PageStep;
+            let step = match id {
+                "view.firstPage" => PageStep::First,
+                "view.previousPage" => PageStep::Previous,
+                "view.nextPage" => PageStep::Next,
+                _ => PageStep::Last,
+            };
+            if let Some(reached) = crate::canvas::step_page(app, step) {
+                app.status_announced(reached);
             }
             Ok(Value::Null)
         }
@@ -1341,17 +1381,8 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             crate::canvas::step_spread(app, if id == "view.nextSpread" { 1 } else { -1 });
             Ok(Value::Null)
         }
-        "view.goToPage" => {
-            match p.get("page") {
-                Some(Value::Number(n)) => crate::canvas::go_to_page(app, (n.as_u64().unwrap_or(1) as usize).saturating_sub(1)),
-                Some(Value::String(s)) => match app.session.resolve_page(s) {
-                    Some(abs) => crate::canvas::go_to_page(app, abs),
-                    None => return Some(Err(format!("no page \"{s}\""))),
-                },
-                _ => app.ui.dialog = Some(crate::dialogs::Dialog::new("goToPage", json!({}))),
-            }
-            Ok(Value::Null)
-        }
+        "view.goToPage" => crate::canvas::hidden::go_to_page_command(app, p),
+        "view.showHiddenSpreads" => crate::canvas::hidden::show_hidden_spreads(app, p),
         "app.characterPanel"
         | "app.paragraphPanel"
         | "app.glyphsPanel"
@@ -1465,7 +1496,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     conflicts.push(key);
                 }
             }
-            Ok(json!({"shortcut": crate::keys::shortcut(&app.keymap, &cmd), "conflicts": conflicts}))
+            Ok(json!({"shortcut": crate::keys::assigned(&app.keymap, &cmd), "conflicts": conflicts}))
         }
         "window.resetShortcuts" => {
             app.keymap.reset_all();
@@ -1597,6 +1628,14 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             flag(&mut app.ui.tag_markers)
         }
         "edit.dynamicSpelling" => flag(&mut app.ui.dynamic_spelling),
+        "app.preflightBeforeOutput" => {
+            let on = !app.session.prefs.preflight.check_before_output;
+            app.run("preflight.options", json!({"checkBeforeOutput": p.get("on").cloned().unwrap_or(json!(on))}))
+        }
+        "app.preflightForAll" => {
+            let on = !app.session.prefs.preflight.enable_for_all;
+            app.run("preflight.options", json!({"enableForAll": p.get("on").cloned().unwrap_or(json!(on))}))
+        }
         "window.split" => {
             let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.split);
             app.split = on;
@@ -1605,9 +1644,8 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     app.end_second_ime_viewport();
                 }
                 app.second_window = false;
-            } else {
-                app.switch_pane(0);
-                app.focus_pane = 0;
+            } else if !app.second_window {
+                close_second_pane(app);
             }
             Ok(json!(on))
         }
@@ -1620,8 +1658,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.second_window = on;
             app.split = false;
             if !app.second_window {
-                app.switch_pane(0);
-                app.focus_pane = 0;
+                close_second_pane(app);
             }
             Ok(json!(app.second_window))
         }
@@ -1946,9 +1983,29 @@ pub(crate) fn reset_built_in_workspace(ui: &mut crate::UiState) {
     defaults.apply_panels(ui);
 }
 
+/// The second pane is gone, so the first is the one commands act on. A Presentation of the second goes on in the first,
+/// and each pane gets its own view back.
+fn close_second_pane(app: &mut DesignApp) {
+    let presented = app.ui.screen_mode == ScreenMode::Presentation && app.focus_pane == 1;
+    // The window stays full screen meanwhile.
+    let window_commands = app.pending_window_commands.len();
+    let back = app.ui.presentation_return;
+    if presented {
+        set_screen_mode(app, back);
+    }
+    app.switch_pane(0);
+    app.focus_pane = 0;
+    if presented {
+        set_screen_mode(app, ScreenMode::Presentation);
+        app.pending_window_commands.truncate(window_commands);
+    }
+    crate::canvas::hidden::second_pane_closed(app);
+}
+
 /// Save by handing the serialized document to the host as a download (web).
 /// Switch screen modes; entering Presentation remembers the mode to return to.
 fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
+    let changes = app.ui.screen_mode != mode;
     let presenting = app.ui.screen_mode == ScreenMode::Presentation;
     if mode == ScreenMode::Presentation && !presenting {
         app.ui.presentation_return = app.ui.screen_mode;
@@ -1968,6 +2025,10 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         // view back as a jump from there: the spreads in between would otherwise have replaced the
         // place the view was at with the presentation's.
         let shown = app.ui.presentation_page.take().zip(crate::canvas::page_in_view(app)).filter(|_| app.view_key() == Some(k));
+        // The view moves to the layout with the hidden spreads it shows before it is replaced by the one
+        // that was kept in that layout.
+        app.ui.screen_mode = mode;
+        crate::canvas::hidden::presentation_ended(app, k);
         let h = app.page_history.entry(k).or_default();
         *h = app.ui.presentation_history.take().unwrap_or_default();
         if let Some(((from, at), (to, offset))) = shown {
@@ -1984,7 +2045,7 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
     if entering != presenting {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
-    if app.ui.screen_mode != mode {
+    if changes {
         // A refresh can enlarge an earlier spread and push the later ones down: both panes' views
         // (and the one Presentation will give back) follow the spread they show.
         let before = app.session.active_mut().and_then(|st| st.refresh_pasteboards_shifting().map(|old| (st.uid, old)));
@@ -1992,7 +2053,10 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
             crate::canvas::keep_views_in_place(app, uid, &old);
         }
     }
+    crate::canvas::hidden::settle(app);
     app.ui.screen_mode = mode;
+    // Presentation leaves hidden spreads out: it starts at the next spread when one was in view.
+    crate::canvas::hidden::settle(app);
 }
 
 /// The scope a theme, mode or level pick without `scope` goes to: DesignCraft's own choice while it holds one, else

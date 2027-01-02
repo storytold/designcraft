@@ -97,6 +97,14 @@ impl Agents {
         self
     }
 
+    /// The link does its file work inside [`Self::sync`], so a test reads the result at once. Off the UI thread, as in
+    /// the app, a later sync takes it in.
+    #[cfg(test)]
+    fn inline(mut self) -> Self {
+        self.link = self.link.take().map(|link| link.jobs(Arc::new(craft_host::InlineJobs)));
+        self
+    }
+
     /// The saved agent settings.
     pub fn settings(&self) -> &AgentSettings {
         &self.settings
@@ -243,6 +251,7 @@ mod tests {
         settings.control_port = 0;
         Agents::new(Some(dir.to_path_buf()), "DesignCraft test".into(), switch, settings, Box::new(|_, _| Ok(())), Box::new(scope))
             .with_default_folder(Some(dir.join("Agents")))
+            .inline()
     }
 
     #[test]
@@ -330,7 +339,8 @@ mod tests {
             Box::new(|_, _| Ok(())),
             scope_for,
         )
-        .with_default_folder(Some(inside.clone()));
+        .with_default_folder(Some(inside.clone()))
+        .inline();
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()).with_agents(agents);
         app.run("file.new", json!({})).unwrap();
         app.logic(&ctx);

@@ -19,6 +19,7 @@ pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 pub mod appearance;
+mod book_preflight;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -34,6 +35,7 @@ mod icon_data;
 pub mod icons;
 mod ink_manager;
 pub mod keys;
+mod layout_report;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
 pub mod list_select;
@@ -45,6 +47,9 @@ pub mod package_dialog;
 mod page_history;
 mod panel_docking;
 pub mod panels;
+mod preflight_options_dialog;
+mod preflight_output;
+mod preflight_profile_dialog;
 mod preflight_worker;
 mod prefs;
 mod presets_dialog;
@@ -234,6 +239,10 @@ pub struct DesignApp {
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
+    /// The targeted page of each view, keyed as `views` (session state).
+    pub(crate) page_targets: HashMap<u64, state::PageTarget>,
+    /// View › Show Hidden Spreads of each view, and what goes with it (session state).
+    pub(crate) hidden_spreads: canvas::hidden::HiddenSpreads,
     /// The file name each document's PDF export was last saved under (#2712): its next export
     /// proposes that name instead of the document's. Keyed by the file the document was saved
     /// under, so closing and reopening it in the session finds the name again; a document without
@@ -248,6 +257,8 @@ pub struct DesignApp {
     pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
     /// The preset manager's rows, kept until what they show changes.
     pub(crate) preset_rows: presets_dialog::RowCache,
+    /// File › Print's window, while its draft is the open dialog.
+    pub(crate) print_dialog: dialogs::print_dialog::host::Runtime,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
@@ -258,6 +269,9 @@ pub struct DesignApp {
     pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
+    /// The Layers panel's model and view state.
+    pub(crate) layers_view: panels::layers::LayersView,
+    pub(crate) book_preflight: book_preflight::State,
     pub canvas_rect: Option<egui::Rect>,
     /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
     pub(crate) screen_pick: screen_picker::Picks,
@@ -274,6 +288,9 @@ pub struct DesignApp {
     /// The document that was active when Home was pressed: the start screen shows over it until another document is
     /// opened or a tab is picked.
     pub(crate) home_over: Option<u64>,
+    /// Home, shown in the main window, passed the focus from its pane to the second window's: the pane takes it back when
+    /// it is drawn again.
+    pub(crate) home_took_focus: bool,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,

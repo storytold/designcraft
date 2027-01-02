@@ -1,7 +1,7 @@
 use super::guides::ruler_tick_of;
 use super::input::pointer_elsewhere;
 use super::page_decor::dashed;
-use super::view::current_slot;
+use super::view::middle_slot;
 use super::{CanvasLayout, DRect, DesignApp, Document, Point, Pos2, RULER, Rect, SpreadSlot, Stroke, Tokens, Value, Xf, json, pos2, vec2};
 
 /// Paint ruler bands and ticks, the zero-point crosshair, guide previews, and ticks restarted at each page origin.
@@ -113,7 +113,7 @@ pub(super) fn draw_rulers(app: &DesignApp, ui: &egui::Ui, full: Rect, rect: Rect
 /// The horizontal ruler of the spread in view in pieces `(from x, to x, origin)`, canvas
 /// coordinates: the ruler origin (one per page for a page origin) moved by zero point `zp`.
 pub(super) fn ruler_pieces(app: &DesignApp, doc: &Document, layout: &CanvasLayout, zp: [f64; 2]) -> Vec<(f64, f64, Point)> {
-    let Some(slot) = current_slot(app, layout).and_then(|i| layout.slots.get(i)) else { return Vec::new() };
+    let Some(slot) = middle_slot(app, layout).and_then(|i| layout.slots.get(i)) else { return Vec::new() };
     ruler_pieces_of(doc, slot, zp)
 }
 
@@ -324,7 +324,7 @@ pub(super) fn zero_point_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egu
 pub(super) fn zero_point_at(app: &DesignApp, xf: &Xf, p: Pos2, mods: egui::Modifiers) -> Option<([f64; 2], Point)> {
     let st = app.session.active()?;
     let layout = st.canvas_layout();
-    let slot = layout.slots.get(current_slot(app, &layout)?)?;
+    let slot = layout.slots.get(middle_slot(app, &layout)?)?;
     let sp = slot.to_spread(xf.to_canvas(p));
     let base = st.doc.ruler_base(slot.spread, sp.x)?;
     let zp = st.doc.clamp_zero_point([sp.x - base.x, sp.y - base.y])?;

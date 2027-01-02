@@ -169,12 +169,17 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "the proposal matches the name the last write used");
 
-    // The interactive PDF export keeps its own naming: it neither reads nor writes this memory.
+    // The interactive PDF export proposes the name in the same order, but never writes this memory.
     app.run("app.exportInteractivePdf", json!({})).unwrap();
+    dialogs::confirm(&mut app).unwrap();
     app.settle_dialogs();
-    assert_eq!(last(), "flyer.pdf", "the interactive export proposes the document's name");
+    assert_eq!(last(), "Proof.v1", "the interactive export proposes the name the last export saved under");
     *answer.borrow_mut() = Some("/tmp/Interactive.pdf".to_string());
     app.run("app.exportInteractivePdf", json!({"path": "/tmp/Interactive.pdf"})).unwrap();
+    app.settle_dialogs();
+    // Nor does one that went through its options dialog and the save dialog.
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    dialogs::confirm(&mut app).unwrap();
     app.settle_dialogs();
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "a successful interactive write leaves the regular proposal in place");
@@ -302,6 +307,19 @@ fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
     app.run("app.save", json!({})).unwrap();
     menus::export_pdf(&mut app, &json!({})).unwrap();
     assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
+}
+
+/// The status line says what this export left out, not what an earlier one did.
+#[test]
+fn an_export_that_leaves_nothing_out_clears_the_note_about_hidden_pages() {
+    let services = crate::Services { write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))), ..Default::default() };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/All.pdf"})).unwrap();
+    assert!(app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/First.pdf", "pages": "1"})).unwrap();
+    assert!(!app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
 }
 
 /// Proposing an export name never resolves the document's file (#2712): the identity is cached
@@ -1073,8 +1091,8 @@ fn pdf_export_settings_defaults() {
     assert!(!settings.marks_crop);
     assert!(!settings.marks_bleed);
     assert!(!settings.marks_page_info);
-    assert_eq!(settings.marks_weight, "0.25");
-    assert_eq!(settings.marks_offset, "6");
+    assert_eq!(settings.marks_weight, "0.25 pt");
+    assert_eq!(settings.marks_offset, "6 pt");
     assert!(settings.tagged);
 }
 

@@ -1807,6 +1807,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Picas", "פיקה (Picas)"),
     ("Preflight", "קדם-דפוס (Preflight)"),
     ("Preflight Panel…", "חלונית קדם-דפוס…"),
+    ("Enable Preflight for All Documents", "הפעלת קדם-דפוס לכל המסמכים"),
     ("Previous Page Number", "מספר העמוד הקודם"),
     ("Punctuation Space", "רווח ברוחב סימן פיסוק"),
     ("Quarter Space", "רווח רבע Em"),

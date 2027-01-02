@@ -15,15 +15,18 @@ pub mod button_runtime;
 pub mod clipboard;
 pub mod cmd;
 pub mod colormgmt;
+mod deselect;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
 pub mod dtd;
 pub mod file_access;
 pub mod flattener;
 pub mod guard;
+pub mod halftone;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod preflight_profile;
 pub mod presets;
 pub mod profile;
 pub mod recovery;
@@ -31,11 +34,12 @@ pub mod sample;
 pub mod script;
 pub mod separations;
 mod tooling;
+pub mod trapping;
 
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, LayerId, Selection, StoryId};
+use designcraft_doc::{Document, LayerId, OutputKind, OutputParams, Selection, SpreadId, StoryId};
 use serde_json::Value;
 
 pub use cmd::params::{check_keys, check_params};
@@ -75,7 +79,7 @@ pub struct HistoryEntry {
     pub label: String,
     pub doc: Arc<Document>,
     pub selection: Selection,
-    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    pub pasteboard_bounds: PasteboardBounds,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -92,7 +96,7 @@ pub struct Interaction {
     pub label: String,
     pub doc: Arc<Document>,
     pub selection: Selection,
-    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    pub pasteboard_bounds: PasteboardBounds,
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
@@ -113,6 +117,9 @@ impl Interaction {
     }
 }
 
+/// Item bounds per spread (spread coordinates) that pasteboards are laid out from.
+pub type PasteboardBounds = Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>;
+
 #[derive(Clone, Debug)]
 pub struct DocState {
     pub doc: Arc<Document>,
@@ -123,6 +130,10 @@ pub struct DocState {
     /// no verified baseline must use Save As rather than trusting the current disk contents.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) disk_version: Option<disk_version::DiskVersion>,
+    /// The version of its file that holds `saved_doc`: the one it was read from, looked at before the read, or written
+    /// to. A copy or an export written over the file leaves it, since `saved_doc` isn't what they wrote.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) saved_stamp: Option<disk_version::FileStamp>,
     /// Names the document state for caches keyed `(uid, revision)` (see
     /// [`DocState::bump_revision`]).
     pub revision: u64,
@@ -133,6 +144,10 @@ pub struct DocState {
     pub interaction: Option<Interaction>,
     /// Editing parent spreads (Pages panel double-click on a parent).
     pub editing_parents: bool,
+    /// View state: the window's view of the document lays out the spreads hidden by Hide Spread
+    /// like the others (View › Show Hidden Spreads). Without a window they always are:
+    /// [`Session::lays_out_hidden`] answers for both.
+    pub lay_out_hidden: bool,
     pub uid: u64,
     /// Changes whenever this document state is recreated, even if [`Self::uid`] is preserved
     /// (File › Revert keeps the uid for recovery but replaces the document).
@@ -158,6 +173,9 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// Whether the document is checked while it is edited, and with which preflight profile.
+    /// Kept beside the document: no undo step, no unsaved change; a save writes it.
+    pub preflight: cmd::preflight::DocPreflight,
     /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
     pub page_removal_seq: u64,
     /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.
@@ -168,7 +186,7 @@ pub struct DocState {
     /// (switching documents or views) snapshots them anew; committed edits, undo and redo only
     /// shrink or remap and restore them, and a failed script puts the earlier value back. So a
     /// pasteboard enlarges on a view switch, never while objects are dragged in the margins.
-    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    pub pasteboard_bounds: PasteboardBounds,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
     /// The canvas layouts last computed from this state (see [`Self::canvas_layout_for`]).
@@ -189,13 +207,13 @@ impl std::fmt::Debug for StagedPrintDriverSettings {
     }
 }
 
-/// The canvas layout for document spreads and the one for parent spreads, each with the document
-/// and pasteboard extents it was computed from. The layout depends on nothing else, and an entry
+/// The canvas layouts of the document spreads with the hidden ones, of those without them, and of the
+/// parent spreads, each with the document and pasteboard extents it was computed from. A layout depends on nothing else, and an entry
 /// is used only while both are the same allocations: the `Weak`s keep a freed allocation from
 /// coming back at the same address, and stop `Arc::get_mut` and make `Arc::make_mut` move the value
 /// to a new allocation, so a document changed in place never matches an old entry.
 #[derive(Default)]
-struct LayoutCache(std::sync::Mutex<[Option<CachedLayout>; 2]>);
+struct LayoutCache(std::sync::Mutex<[Option<CachedLayout>; 3]>);
 
 struct CachedLayout {
     doc: std::sync::Weak<Document>,
@@ -204,7 +222,16 @@ struct CachedLayout {
 }
 
 impl LayoutCache {
-    fn lock(&self) -> std::sync::MutexGuard<'_, [Option<CachedLayout>; 2]> {
+    /// Parent spreads are never hidden, so they have one layout.
+    fn slot(parents: bool, hidden: bool) -> usize {
+        match (parents, hidden) {
+            (false, true) => 0,
+            (false, false) => 1,
+            (true, _) => 2,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, [Option<CachedLayout>; 3]> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
@@ -215,7 +242,7 @@ impl Clone for LayoutCache {
         let copy = |e: &Option<CachedLayout>| {
             e.as_ref().map(|c| CachedLayout { doc: c.doc.clone(), pasteboards: c.pasteboards.clone(), layout: Arc::clone(&c.layout) })
         };
-        LayoutCache(std::sync::Mutex::new([copy(&entries[0]), copy(&entries[1])]))
+        LayoutCache(std::sync::Mutex::new(entries.each_ref().map(copy)))
     }
 }
 
@@ -285,6 +312,7 @@ impl DocState {
         crate::cmd::alpha_wrap::sync(&mut doc);
         let active_layer = doc.working_layer();
         let pasteboard_bounds = Arc::new(snapshot_pasteboards(&doc));
+        let preflight = cmd::preflight::DocPreflight::of(&doc);
         let doc = Arc::new(doc);
         let revision = next_revision();
         let identity_epoch = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -296,11 +324,14 @@ impl DocState {
             path,
             #[cfg(not(target_arch = "wasm32"))]
             disk_version: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_stamp: None,
             revision,
             saved_revision: revision,
             active_layer,
             interaction: None,
             editing_parents: false,
+            lay_out_hidden: false,
             uid: identity_epoch,
             identity_epoch,
             recovery_entries: Vec::new(),
@@ -311,6 +342,7 @@ impl DocState {
             button_runtime: None,
             fonts: None,
             links: Default::default(),
+            preflight,
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
@@ -322,25 +354,42 @@ impl DocState {
         }
     }
 
-    /// Canvas layout for the currently shown spreads (document or parent) using the snapshotted
-    /// pasteboard extents.
+    /// Canvas layout for the currently shown spreads (document or parent) in a window, using the
+    /// snapshotted pasteboard extents. [`Session::layout`] is right without a window too.
     pub fn canvas_layout(&self) -> Arc<designcraft_tools::CanvasLayout> {
         self.canvas_layout_for(self.editing_parents)
     }
 
-    /// Canvas layout for either parent spreads (`parents == true`) or document spreads. Computed
-    /// once per document and pasteboard state: the canvas, rulers and panels ask for it many times
-    /// a frame, and laying out every spread of a long document each time showed in the frame time.
+    /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
     pub fn canvas_layout_for(&self, parents: bool) -> Arc<designcraft_tools::CanvasLayout> {
+        self.canvas_layout_with(parents, self.lay_out_hidden)
+    }
+
+    /// Whether spread `r` is laid out, given whether hidden ones are ([`Session::lays_out_hidden`]):
+    /// what a command picks objects from when it isn't told which.
+    pub fn lays_out(&self, r: designcraft_doc::SpreadRef, hidden: bool) -> bool {
+        hidden || matches!(r, designcraft_doc::SpreadRef::Parent(_)) || self.doc.spread(r).is_none_or(|sp| !sp.hidden)
+    }
+
+    /// Canvas layout of the document spreads that aren't hidden: the ones Presentation shows.
+    pub fn canvas_layout_visible(&self) -> Arc<designcraft_tools::CanvasLayout> {
+        self.canvas_layout_with(false, false)
+    }
+
+    /// Canvas layout for parent or document spreads, with the hidden document spreads or without.
+    /// Computed once per document and pasteboard state: the canvas, rulers and panels ask for it
+    /// many times a frame, and laying out every spread of a long document each time showed in the
+    /// frame time.
+    pub fn canvas_layout_with(&self, parents: bool, hidden: bool) -> Arc<designcraft_tools::CanvasLayout> {
         let mut entries = self.layouts.lock();
-        let entry = &mut entries[usize::from(parents)];
+        let entry = &mut entries[LayoutCache::slot(parents, hidden)];
         if let Some(c) = entry
             && std::ptr::eq(c.doc.as_ptr(), Arc::as_ptr(&self.doc))
             && std::ptr::eq(c.pasteboards.as_ptr(), Arc::as_ptr(&self.pasteboard_bounds))
         {
             return Arc::clone(&c.layout);
         }
-        let layout = Arc::new(designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds)));
+        let layout = Arc::new(designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds), hidden));
         *entry =
             Some(CachedLayout { doc: Arc::downgrade(&self.doc), pasteboards: Arc::downgrade(&self.pasteboard_bounds), layout: Arc::clone(&layout) });
         layout
@@ -361,9 +410,9 @@ impl DocState {
         true
     }
 
-    /// [`Self::refresh_pasteboards`], giving the canvas layout from before when it changed.
-    pub fn refresh_pasteboards_shifting(&mut self) -> Option<designcraft_tools::CanvasLayout> {
-        let before = Arc::unwrap_or_clone(self.canvas_layout());
+    /// [`Self::refresh_pasteboards`], giving the pasteboard bounds from before when they changed.
+    pub fn refresh_pasteboards_shifting(&mut self) -> Option<PasteboardBounds> {
+        let before = self.pasteboard_bounds.clone();
         self.refresh_pasteboards().then_some(before)
     }
 
@@ -457,12 +506,15 @@ impl DocState {
             path: self.path.clone(),
             #[cfg(not(target_arch = "wasm32"))]
             disk_version: self.disk_version.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_stamp: self.saved_stamp,
             revision: self.revision,
             saved_revision: self.saved_revision,
             saved_doc: self.saved_doc.clone(),
             active_layer: self.active_layer,
             interaction: self.interaction.clone(),
             editing_parents: self.editing_parents,
+            lay_out_hidden: self.lay_out_hidden,
             uid: self.uid,
             identity_epoch: self.identity_epoch,
             recovery_entries: self.recovery_entries.clone(),
@@ -473,6 +525,7 @@ impl DocState {
             button_runtime: self.button_runtime.clone(),
             fonts: self.fonts.clone(),
             links: self.links.clone(),
+            preflight: self.preflight.clone(),
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
@@ -642,6 +695,16 @@ pub struct Prefs {
     /// keys that differ from the factory settings are kept.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty", deserialize_with = "object_or_empty")]
     pub document_defaults: serde_json::Map<String, serde_json::Value>,
+    /// Preflight Options. The working profile is the default preset of kind `preflight`.
+    #[serde(deserialize_with = "readable_or_default")]
+    pub preflight: cmd::preflight::PreflightPrefs,
+}
+
+/// A group of options, each at its default when it can't be read: options a newer version wrote lose only themselves, not
+/// the whole of `prefs.json`. `prefs.set` refuses what this would drop.
+fn readable_or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> std::result::Result<T, D::Error> {
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(designcraft_doc::preflight::readable_fields(v))
 }
 
 /// A JSON object as it is, anything else as an empty map: a `documentDefaults` in `prefs.json` that isn't an object
@@ -878,19 +941,40 @@ impl Default for Prefs {
             default_units: DefaultUnits::default(),
             paste_from_other_apps: PasteFrom::Formatted,
             document_defaults: serde_json::Map::new(),
+            preflight: cmd::preflight::PreflightPrefs::default(),
         }
     }
 }
 
-/// Journaled commands that run on the button preview (`button_runtime`), beside the document: they
-/// change neither the document nor its selection.
+/// Journaled commands that change neither the document nor its selection, and leave a preview, a
+/// text composition and a gesture as they are: those that run on the button preview
+/// (`button_runtime`), and Preflight Book, which checks what the windows show.
 fn runs_beside_document(id: &str) -> bool {
-    matches!(id, "button.press" | "button.resetPreview")
+    matches!(id, "button.press" | "button.resetPreview" | "book.preflight")
+}
+
+/// `s` without case, one character at a time, so the fold of a name's start is the start of its
+/// fold: `str::to_lowercase` writes a capital sigma at the end of a word as `ς`, not `σ`.
+fn fold_name(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
+}
+
+/// The longest text [`Session::resolve_destination`] reads, in characters.
+pub const MAX_DESTINATION_CHARS: usize = 256;
+
+/// Where a typed page or parent name leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    /// A document page, by absolute index.
+    Page(usize),
+    Parent(SpreadId),
 }
 
 pub struct Session {
     docs: Vec<DocState>,
     active: Option<usize>,
+    /// A window shows the documents, each as its [`DocState::lay_out_hidden`] says.
+    pub windowed: bool,
     /// An undoable command is running: the commands it runs are part of its undo step.
     in_undo_step: bool,
     /// The undo step label the running command asks for in place of its own (a break character
@@ -938,6 +1022,7 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) staged_open: Option<cmd::ReadDocument>,
     pub(crate) find_context: Option<cmd::find::FindContext>,
+    pub(crate) object_found: Option<cmd::find::ObjectFound>,
     /// The objects copied last, or, with no copy made here, pasted last from another process's copy.
     pub clipboard: Option<clipboard::ClipSnapshot>,
     /// Where the objects copied last in this session came from; it tells whether `clipboard` holds that copy.
@@ -958,10 +1043,10 @@ pub struct Session {
     pub copied_tracks: Option<clipboard::TrackCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
-    /// Document uid and the canvas layout it had before a document switch or close refreshed its
+    /// Document uid and the pasteboard bounds it had before a document switch or close refreshed its
     /// pasteboards (the oldest one until the UI takes it): a refresh can push later spreads down,
     /// so the UI uses it to keep each saved view on the same part of the canvas.
-    pub view_shifts: Vec<(u64, designcraft_tools::CanvasLayout)>,
+    pub view_shifts: Vec<(u64, PasteboardBounds)>,
     /// Graphic loaded in the place cursor.
     pub loaded: Option<LoadedGraphic>,
     /// Remaining graphics, in source-selection order, after `loaded`.
@@ -998,6 +1083,9 @@ pub struct Session {
     /// its length or modified time changes.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) book_members: std::collections::HashMap<std::path::PathBuf, cmd::book::MemberInfo>,
+    /// What `book.list` last said of each member's preflight, made again only for a member that changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) book_rows: cmd::book::preflight::Rows,
     /// Content Collector conveyor: collected objects as snippets (name, bytes).
     pub conveyor: Vec<(String, Vec<u8>)>,
     /// New Document's Preview: the preview document's uid and the uid of the document that was
@@ -1039,6 +1127,7 @@ impl Session {
         Session {
             docs: vec![],
             active: None,
+            windowed: false,
             in_undo_step: false,
             step_label: None,
             script_depth: 0,
@@ -1061,6 +1150,7 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,
             find_context: None,
+            object_found: None,
             clipboard: None,
             clip_origin: None,
             recovery_dir: None,
@@ -1091,6 +1181,8 @@ impl Session {
             pending_book_toc: None,
             #[cfg(not(target_arch = "wasm32"))]
             book_members: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            book_rows: Default::default(),
             untitled: 0,
             new_document_preview: None,
             user_dictionaries: Arc::default(),
@@ -1161,6 +1253,50 @@ impl Session {
         }
     }
 
+    /// Store `new` as the active document's print settings without an undo step. Undo and redo don't
+    /// bring the old ones back: every state that follows the same undoable change of the settings as
+    /// the current one ([`designcraft_doc::DocOutput::print_change`]) gets `new` too. The states on the
+    /// other side of such a change keep theirs, as does the saved document, which is what the file has.
+    pub(crate) fn set_print_settings_outside_history(&mut self, new: Option<OutputParams>) {
+        let Some(uid) = self.active().map(|st| st.uid) else { return };
+        // A panic after this puts the history back.
+        self.guard_save_doc_history(uid);
+        let Some(st) = self.active_mut() else { return };
+        let change = st.doc.settings.output.print_change;
+        // Snapshots that are one document stay one.
+        let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
+        let mut replace = |held: &mut Arc<Document>| {
+            if held.settings.output.print_change != change {
+                return false;
+            }
+            let known = replaced.iter().find(|(was, _)| Arc::ptr_eq(was, held)).map(|(_, now)| now.clone());
+            let now = known.unwrap_or_else(|| {
+                let mut doc = (**held).clone();
+                doc.settings.output.set(OutputKind::Print, new.clone());
+                let now = Arc::new(doc);
+                replaced.push((held.clone(), now.clone()));
+                now
+            });
+            *held = now;
+            true
+        };
+        let began_here = st.interaction.as_ref().is_some_and(|it| Arc::ptr_eq(&it.doc, &st.doc));
+        if replace(&mut st.doc) {
+            st.revision = next_revision();
+        }
+        if let Some(it) = st.interaction.as_mut()
+            && replace(&mut it.doc)
+        {
+            it.revision = if began_here { st.revision } else { next_revision() };
+        }
+        if let Some(stash) = st.preview_stash.as_mut() {
+            replace(stash);
+        }
+        for entry in st.history.undo.iter_mut().chain(st.history.redo.iter_mut()) {
+            replace(&mut entry.doc);
+        }
+    }
+
     pub fn documents(&self) -> &[DocState] {
         &self.docs
     }
@@ -1183,6 +1319,33 @@ impl Session {
         let d = self.active()?;
         let numbering = if self.prefs.absolute_page_numbers { PageNumbering::Absolute } else { PageNumbering::Section };
         resolve_page_reference(Some(&d.doc), s, d.doc.page_count(), numbering).ok().map(|pages| *pages.start())
+    }
+
+    /// Where Go to Page goes for what is typed in it: a page as [`Self::resolve_page`] reads it,
+    /// else a parent. Without case, a parent's whole label (`B-Chapter`) comes before a parent's
+    /// prefix (`B`), and that before the start of a label (`B-Ch`); of several, the first parent
+    /// in the document's order. Text over [`MAX_DESTINATION_CHARS`] goes nowhere.
+    pub fn resolve_destination(&self, s: &str) -> Option<Destination> {
+        let t = s.trim();
+        if t.is_empty() || t.chars().nth(MAX_DESTINATION_CHARS).is_some() {
+            return None;
+        }
+        if let Some(abs) = self.resolve_page(t) {
+            return Some(Destination::Page(abs));
+        }
+        let t = fold_name(t);
+        let parents: Vec<(SpreadId, String, String)> = self
+            .active()?
+            .doc
+            .parents
+            .iter()
+            .filter_map(|p| p.parent.as_ref().map(|i| (p.id, fold_name(&i.label()), fold_name(&i.prefix))))
+            .collect();
+        let by_label = parents.iter().find(|(_, label, _)| *label == t);
+        by_label
+            .or_else(|| parents.iter().find(|(_, _, prefix)| *prefix == t))
+            .or_else(|| parents.iter().find(|(_, label, _)| label.starts_with(&t)))
+            .map(|(id, ..)| Destination::Parent(*id))
     }
 
     pub fn active(&self) -> Option<&DocState> {
@@ -1222,7 +1385,7 @@ impl Session {
         self.staged_open = Some(read);
     }
 
-    /// Refresh document `i`'s pasteboards as it becomes the one shown, noting its layout from
+    /// Refresh document `i`'s pasteboards as it becomes the one shown, noting the bounds from
     /// before for [`Self::view_shifts`] when they changed.
     fn refresh_pasteboards_of(&mut self, i: usize) {
         let Some(st) = self.docs.get_mut(i) else { return };
@@ -1276,6 +1439,7 @@ impl Session {
         }
         self.stop_data_preview();
         self.unload_place_cursor();
+        d.preflight.open(&d.doc, &self.prefs.preflight);
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();
@@ -1765,19 +1929,28 @@ impl Session {
             }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
+            let owners = d.page_owners();
             while let Some(story) = d.story(sid) {
                 let Some(&last) = story.frames.last() else { break };
-                let Some(page) = d.page_of_item(last) else { break };
+                let Some(page) = owners.page_of_item(&d, last) else { break };
                 let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
-                let on_page: Vec<_> =
-                    d.spreads.iter().flat_map(|sp| sp.items.iter()).map(|i| i.id).filter(|id| d.page_of_item(*id) == Some(page)).collect();
+                let on_page: Vec<_> = d
+                    .page_loc(page)
+                    .and_then(|(si, pi)| Some((d.spreads.get(si)?, pi)))
+                    .map(|(sp, pi)| sp.items.iter().filter(|it| owners.page_on(sp, it) == Some(pi)).map(|it| it.id).collect())
+                    .unwrap_or_default();
                 let empty = |id: &designcraft_doc::ItemId| story.frames.contains(id) && cs.frame(*id).is_none_or(|ft| ft.range.is_empty());
                 if page + 1 != d.page_count() || d.page_count() < 2 || !on_page.iter().all(empty) || on_page.len() >= story.frames.len() {
                     break;
                 }
-                if on_page.iter().any(|id| d.remove_item(*id).is_err()) || d.delete_pages(&[page]).is_err() {
+                // It takes the page's frames along, and leaves them when it refuses.
+                if d.delete_pages_owned(&owners, &[page]).is_err() {
                     break;
                 }
+            }
+            // No page could go: no new revision for it.
+            if d.page_count() == st.doc.page_count() {
+                return;
             }
         }
         if let Some(st) = self.active_mut() {

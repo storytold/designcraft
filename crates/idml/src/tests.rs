@@ -1294,6 +1294,46 @@ fn round_trips_small_document() {
 }
 
 #[test]
+fn page_colour_labels_round_trip_and_an_own_none_becomes_the_parents() {
+    use designcraft_doc::PageLabel;
+    let mut d = small_doc();
+    std::sync::Arc::make_mut(&mut d.parents[0]).parent.as_mut().unwrap().color_label = PageLabel::named("Dark Green");
+    let labels = [PageLabel::named("Red"), Some(PageLabel::None), None];
+    assert!(d.page_count() >= labels.len());
+    for (abs, l) in labels.iter().enumerate() {
+        let (si, pi) = d.page_loc(abs).unwrap();
+        std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].color_label = l.clone();
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let own = |abs: usize| back.page(abs).unwrap().color_label.clone();
+    assert_eq!([own(0), own(1), own(2)], [PageLabel::named("Red"), None, None]);
+    assert_eq!(back.parents[0].parent.as_ref().unwrap().color_label, PageLabel::named("Dark Green"));
+}
+
+#[test]
+fn a_page_colour_outside_the_label_table_is_reported_once_and_sets_no_label() {
+    let labelled = |first: &str, second: &str| {
+        let color = |name: &str| format!(r#"<Properties><PageColor type="enumeration">{name}</PageColor></Properties>"#);
+        let spread = SPREAD
+            .replace(r#"ItemTransform="1 0 0 1 -500 -350">"#, &format!(r#"ItemTransform="1 0 0 1 -500 -350">{}"#, color(first)))
+            .replace(r#"ItemTransform="1 0 0 1 0 -350"/>"#, &format!(r#"ItemTransform="1 0 0 1 0 -350">{}</Page>"#, color(second)));
+        let zip = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", GRAPHIC),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let r = import_idml_report(&zip, &|_| None).unwrap();
+        let labels: Vec<_> = r.document.spreads[0].pages.iter().map(|p| p.color_label.clone()).collect();
+        (labels, r.warnings.iter().filter(|w| w.contains("colour label")).count())
+    };
+    assert_eq!(labelled("Pink", "Pink"), (vec![None, None], 1));
+    assert_eq!(labelled("Red", "UseMasterColor"), (vec![designcraft_doc::PageLabel::named("Red"), None], 0));
+}
+
+#[test]
 fn gradient_stops_keep_their_swatches_through_a_round_trip() {
     use designcraft_color::{ColorType, Gradient, GradientKind, GradientStop};
     let mut d = Document::new(&NewDocument::default());
@@ -4581,6 +4621,23 @@ fn ruler_units_in_q_and_ha_round_trip_and_unknown_units_are_reported() {
     let r = import_idml_report(&zip, &|_| None).unwrap();
     assert_eq!((r.document.settings.horizontal_units, r.document.settings.vertical_units), (Unit::Points, Unit::Q));
     assert!(r.warnings.iter().any(|w| w.contains("horizontal ruler units `U`")), "{:?}", r.warnings);
+}
+
+#[test]
+fn round_trips_shuffle_and_hidden_spreads() {
+    use std::sync::Arc;
+
+    let mut d = Document::new(&NewDocument { pages: 5, ..Default::default() });
+    d.settings.shuffle_pages = false;
+    Arc::make_mut(&mut d.spreads[1]).allow_shuffle = false;
+    Arc::make_mut(&mut d.spreads[2]).hidden = true;
+    let flags = |d: &Document| (d.settings.shuffle_pages, d.spreads.iter().map(|sp| (sp.allow_shuffle, sp.hidden)).collect::<Vec<_>>());
+    assert_eq!(flags(&import_idml(&export_idml(&d)).unwrap()), flags(&d));
+    // A file that hides every spread opens with all of them shown, and says so.
+    d.spreads.iter_mut().for_each(|sp| Arc::make_mut(sp).hidden = true);
+    let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+    assert!(r.document.spreads.iter().all(|sp| !sp.hidden));
+    assert!(r.warnings.iter().any(|w| w.contains("Every spread was hidden")), "{:?}", r.warnings);
 }
 
 #[test]

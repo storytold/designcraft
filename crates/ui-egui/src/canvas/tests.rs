@@ -1,3 +1,4 @@
+use designcraft_doc::{MAX_BASELINES, baseline_grid_lines};
 use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -827,6 +828,7 @@ fn display_option_change_drops_the_render_in_flight() {
         size: (10.0, 10.0),
         editing_parents: false,
         pasteboard_revision: 0,
+        left_out: 0,
         images: 0,
         images_pending: false,
         links: 0,
