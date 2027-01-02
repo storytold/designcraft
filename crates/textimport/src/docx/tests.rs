@@ -1066,3 +1066,43 @@ fn markdown_and_html_keep_only_the_empty_paragraphs_their_readers_make() {
     let html = crate::import_html("<p>One</p>\n\n<p></p><p>Two</p><pre>x\n\ny</pre>").unwrap();
     assert_eq!(texts(&html), ["One", "Two", "x", "", "y"]);
 }
+
+/// A paragraph that takes no line (it only carries a section break, or its mark is hidden or
+/// deleted) leaves none at the end of the document either, where no block follows to take its
+/// place, and the paragraphs before it keep their lines and styles.
+#[test]
+fn a_last_paragraph_that_takes_no_line_leaves_none() {
+    let (head, text, gap) = (styled_p("Head", A), styled_p("Text", B), styled_p("Gap", ""));
+    let (a, b, empty) = (("A", "Head"), ("B", "Text"), ("", "Gap"));
+    let tail = |props: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Text"/>{props}</w:pPr></w:p>"#);
+    for (what, out) in [
+        ("section break", tail("<w:sectPr/>")),
+        ("hidden mark", tail("<w:rPr><w:vanish/></w:rPr>")),
+        ("deleted mark", tail(r#"<w:rPr><w:del w:id="1" w:author="A"/></w:rPr>"#)),
+    ] {
+        for (at, body, want) in [
+            ("after text", [&*head, &out].concat(), vec![a]),
+            ("after an empty paragraph", [&*head, &gap, &out].concat(), vec![a, empty]),
+            ("several in a row", [&*head, &gap, &out, &out, &out].concat(), vec![a, empty]),
+            ("between", [&*head, &gap, &out, &text].concat(), vec![a, empty, b]),
+            ("between and last", [&*head, &out, &gap, &out].concat(), vec![a, empty]),
+            ("first", [&*out, &gap, &text].concat(), vec![empty, b]),
+            ("first and last", [&*out, &head, &out].concat(), vec![a]),
+        ] {
+            assert_eq!(styled_paras(&body), pairs(&want), "{what}, {at}");
+        }
+        // The paragraph a table needs after it stays, whether or not the file has one there.
+        let texts = |body: &str| styled_paras(body).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        for before in [TABLE.to_owned(), [&*head, TABLE].concat(), [&*head, &out, TABLE].concat(), [&*head, &gap, TABLE].concat()] {
+            assert_eq!(texts(&[&*before, &out].concat()), texts(&before), "{what}, after a table");
+        }
+        // A footnote's text comes in through the same function.
+        let note = |blocks: &str| {
+            let footnotes = format!(r#"<w:footnotes {W}><w:footnote w:id="1">{blocks}</w:footnote></w:footnotes>"#);
+            let document = format!(r#"<w:document {W}><w:body><w:p>{B}<w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:body></w:document>"#);
+            import(&docx(&document, "", &footnotes)).unwrap().story.notes[0].text.text.clone()
+        };
+        assert_eq!(note(&[&*head, &out].concat()), "A", "{what}, last in a footnote");
+        assert_eq!(note(&[&*head, &gap, &out].concat()), "A\n", "{what}, after an empty paragraph in a footnote");
+    }
+}

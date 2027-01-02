@@ -737,10 +737,14 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
     // Whether the story's last paragraph belongs to no block yet, so the next block takes it. The
     // text can't tell: it ends the same way after an empty paragraph.
     let mut free = st.is_empty();
+    // Where the return before the last paragraph is, if it was added for a paragraph of `blocks`:
+    // the paragraph after a table is the table's.
+    let mut added = None;
     for block in blocks {
         match block.as_ref() {
             Block::Para(p) => {
                 if !free {
+                    added = Some(st.len());
                     st.insert(st.len(), "\n");
                 }
                 let before = st.len();
@@ -763,9 +767,14 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                     st.insert_table(st.len(), t);
                     // The table's anchor is followed by an empty paragraph.
                     free = st.text.ends_with('\n');
+                    added = None;
                 }
             }
         }
+    }
+    // No block took the last paragraph: it goes, and the one before it keeps its own format.
+    if free && let Some(at) = added {
+        st.delete(at..st.len());
     }
 }
 
