@@ -36,13 +36,19 @@ impl<'a> Ex<'a> {
             root.push(crate::xml::from_craft(lang));
         }
         let mut sets = std::collections::BTreeMap::new();
-        for a in d.styles.paragraph.iter().map(|p| &p.para).chain(d.stories.values().flat_map(|s| s.paras.iter().map(|p| &p.para))) {
+        let mut add = |a: &designcraft_doc::ParaAttrs| {
             if let Some(Some(k)) = &a.kinsoku
                 && !k.name.is_empty()
             {
-                sets.insert(&k.name, k);
+                sets.insert(k.name.clone(), k.clone());
             }
+        };
+        // The last set of a name is the one written: styles and story text go after cells and notes.
+        for s in d.stories.values() {
+            s.for_each_text(&mut |t| t.paras.iter().for_each(|p| add(&p.para)));
         }
+        d.styles.paragraph.iter().for_each(|p| add(&p.para));
+        d.stories.values().flat_map(|s| &s.paras).for_each(|p| add(&p.para));
         for k in sets.values() {
             root.push(crate::xml::from_craft(
                 craft_idml::model::KinsokuTableValues {
