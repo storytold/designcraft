@@ -195,6 +195,18 @@ fn settled(a: &[Vec<Exclusion>], b: &[Vec<Exclusion>]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| near(p, q)))
 }
 
+/// Composed [`neighbours`] of `sid`, for passing to [`compose_specs_among`].
+pub fn neighbour_compositions(doc: &Document, sid: StoryId) -> Vec<ComposedStory> {
+    neighbours(doc, sid).into_iter().map(|o| compose_among(doc, o, &ComposeOptions::default(), &[])).collect()
+}
+
+/// Compose `story` into `specs` with the wrapping anchored objects of `others` (from
+/// [`neighbour_compositions`]) and of `story` itself, matching [`crate::compose_story`].
+pub fn compose_specs_among(doc: &Document, story: &Story, specs: &[FrameSpec], opts: &ComposeOptions, others: &[ComposedStory]) -> ComposedStory {
+    let refs: Vec<&ComposedStory> = others.iter().collect();
+    compose_specs_among_traced(doc, story, specs.to_vec(), opts, &refs, None).0
+}
+
 /// Compose story `sid` with the wrapping anchored objects of `others` (compositions of its
 /// [`neighbours`]) and of its own.
 pub(crate) fn compose_among(doc: &Document, sid: StoryId, opts: &ComposeOptions, others: &[&ComposedStory]) -> ComposedStory {
@@ -214,7 +226,18 @@ pub(crate) fn compose_among_traced(
     before: Option<Reuse<'_>>,
 ) -> (ComposedStory, Option<Trace>) {
     let Some(st) = doc.story(sid) else { return (ComposedStory { story: sid, ..Default::default() }, None) };
-    let mut specs = crate::frame_specs_placed(doc, sid, &opts.placed);
+    let specs = crate::frame_specs_placed(doc, sid, &opts.placed);
+    compose_specs_among_traced(doc, st, specs, opts, others, before)
+}
+
+fn compose_specs_among_traced(
+    doc: &Document,
+    st: &Story,
+    mut specs: Vec<FrameSpec>,
+    opts: &ComposeOptions,
+    others: &[&ComposedStory],
+    before: Option<Reuse<'_>>,
+) -> (ComposedStory, Option<Trace>) {
     if !others.is_empty() {
         let mut obs = Vec::new();
         for cs in others {
