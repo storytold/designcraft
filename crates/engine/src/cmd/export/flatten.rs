@@ -780,17 +780,25 @@ fn drop_layer_options(c: &mut designcraft_doc::Item) {
     }
 }
 
-/// A copy of `d` where placed PDFs with Object Layer Options hidden layers are 300 ppi images.
+/// A copy of `d` where placed PDFs with Object Layer Options hidden layers are images at `ppi`.
 ///
 /// Parent-page and anchored placements count too, including anchors inside table-cell,
 /// footnote and endnote text. Only the export copy is rewritten.
-pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option<designcraft_doc::Document>, usize)> {
+///
+/// Given `used`, only the placements of those assets are. A page that can't be drawn goes to
+/// `failed`: its error ends the export, and `Ok` leaves the placement with an image without data.
+pub(super) fn rasterize_layered(
+    d: &designcraft_doc::Document,
+    ppi: f64,
+    used: Option<&std::collections::BTreeSet<designcraft_doc::AssetId>>,
+    failed: &mut dyn FnMut(EngineError) -> Result<()>,
+) -> Result<(Option<designcraft_doc::Document>, usize)> {
     let choices: Vec<_> = d
         .placed_items()
         .into_iter()
         .filter(|it| it.has_pdf_layer_override())
         .filter_map(|it| {
-            let g = it.graphic()?;
+            let g = it.graphic().filter(|g| used.is_none_or(|used| used.contains(&g.asset)))?;
             let a = d.assets.get(&g.asset).filter(|a| a.output_bytes().is_ok_and(|o| designcraft_render::is_pdf(&o.bytes)))?;
             Some((it.id, g.clone(), a.clone(), it.pdf_hidden_layers.clone()))
         })
@@ -802,14 +810,21 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
     let mut images = std::collections::HashMap::new();
     let mut n = 0;
     for (id, g, a, hidden) in choices {
-        // The whole page at 300 ppi (the graphic may show only a box of it).
+        // The whole page at `ppi` (the graphic may show only a box of it).
         let shown = designcraft_render::shown_box(&a);
         let [l, t, r, b] = shown.unwrap_or([0.0, 0.0, 1.0, 1.0]);
         let page_side = (g.size.0 / (r - l)).max(g.size.1 / (b - t));
-        let side = (page_side * 300.0 / 72.0).clamp(64.0, 8000.0) as u32;
-        let bytes = a.output_bytes().map_err(|e| EngineError::Other(format!("{}: {e}", a.name)))?.bytes;
-        let png = designcraft_render::pdf_page_png_options_checked(&bytes, a.page as usize, side, Some(&hidden), shown)
-            .map_err(|e| EngineError::Other(format!("{}: {e}", a.name)))?;
+        let side = (page_side * ppi / 72.0).clamp(64.0, 8000.0) as u32;
+        let png = a.output_bytes().map_err(|e| e.to_string()).and_then(|o| {
+            designcraft_render::pdf_page_png_options_checked(&o.bytes, a.page as usize, side, Some(&hidden), shown).map_err(|e| e.to_string())
+        });
+        let png = match png {
+            Ok(png) => png,
+            Err(e) => {
+                failed(EngineError::Other(format!("{}: {e}", a.name)))?;
+                Vec::new()
+            }
+        };
         let px = designcraft_render::image_size(&png);
         let aid = designcraft_doc::AssetId(out.alloc());
         out.assets.insert(
@@ -908,7 +923,7 @@ mod placed_layer_tests {
         let asset = Arc::make_mut(d.assets.get_mut(&aid).unwrap());
         asset.mime = "image/png".into();
         asset.data = designcraft_doc::AssetData::embedded(designcraft_render::Rendered { width: 1, height: 1, pixels: vec![0, 0, 0, 0] }.to_png());
-        let (copy, count) = super::rasterize_layered(d).unwrap();
+        let (copy, count) = super::rasterize_layered(d, 300.0, None, &mut Err).unwrap();
         assert_eq!(count, 0);
         assert!(copy.is_none());
         s.execute("file.exportPdf", &json!({"standard": "a2b"})).unwrap();
@@ -976,7 +991,7 @@ mod placed_layer_tests {
         // Check the rewritten placement, including its pixels. Counting a placement without
         // updating the nested object would still export the file's default layer visibility.
         let source = &s.doc().unwrap().doc;
-        let (copy, count) = super::rasterize_layered(source).unwrap();
+        let (copy, count) = super::rasterize_layered(source, 300.0, None, &mut Err).unwrap();
         assert_eq!(count, 1, "{location}");
         let copy = copy.unwrap();
         let item = placement(&copy, location, id, sid);

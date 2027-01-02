@@ -134,11 +134,21 @@ pub(crate) fn asset_path(dir: &str, a: &designcraft_doc::Asset, mime: &str) -> S
     let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
     let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let name: String = name.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect();
-    if name.is_empty() { format!("{dir}/{}.{}", a.id.0, ext(mime)) } else { format!("{dir}/{name}-{}.{}", a.id.0, ext(mime)) }
+    let ext = ext(mime).unwrap_or("bin");
+    if name.is_empty() { format!("{dir}/{}.{ext}", a.id.0) } else { format!("{dir}/{name}-{}.{ext}", a.id.0) }
 }
 
-fn ext(mime: &str) -> &'static str {
-    match mime {
+/// Whether a picture of type `mime` goes into HTML and EPUB as it is: the image types browsers show
+/// and EPUB readers must. [`export_html`] and [`export_epub`] leave out pictures of other types, so
+/// the caller converts them first, or says that they are missing.
+pub fn is_web_image(mime: &str) -> bool {
+    mime.starts_with("image/") && ext(mime).is_some()
+}
+
+/// File extension of the types the exports write; `None` for the others.
+fn ext(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/png" => "png",
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
@@ -152,8 +162,8 @@ fn ext(mime: &str) -> &'static str {
         "audio/wav" => "wav",
         "audio/ogg" => "ogg",
         "audio/aac" => "aac",
-        _ => "png",
-    }
+        _ => return None,
+    })
 }
 
 /// The document content as HTML, with the files it names.

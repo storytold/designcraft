@@ -1,4 +1,4 @@
-use super::flatten::{rasterize_where, threaded_within};
+use super::flatten::{rasterize_layered, rasterize_where, threaded_within};
 use super::hidden::{with_skipped, without_hidden};
 use super::pdf::pages_param;
 use super::{Arc, Cow, EngineError, Result, Session, Value, bad, json, str_param};
@@ -71,14 +71,53 @@ fn story_export_doc<'a>(
     if format != "tagged" && d.stories.get(&sid).is_some_and(|st| holds_xrefs(st, 0)) { with_xref_pages(d, d, cache) } else { Cow::Borrowed(d) }
 }
 
-/// HTML and reflowable EPUB read embedded bytes only: every used linked asset gets its output
-/// bytes embedded, and EPS its preview. The session's own assets stay as they are.
-fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Document>, Vec<String>) {
+/// Longer side, in pixels, of the page image HTML and EPUB show for a placed PDF, at most.
+const MAX_WEB_PDF_SIDE: f64 = 4000.0;
+/// Pixels per point of that image: 144 ppi, as Object Export Options > Rasterize gives an EPUB.
+const WEB_PDF_SCALE: f64 = 2.0;
+
+/// The PNG HTML and EPUB show for `bytes`, a placed graphic of type `mime` they can't show as it
+/// is; else why there is none.
+fn web_png(a: &designcraft_doc::Asset, bytes: &[u8], mime: &str) -> std::result::Result<Vec<u8>, String> {
+    if designcraft_images::is_eps(bytes) {
+        return designcraft_images::eps_png(bytes).ok_or_else(|| "unusable EPS preview".into());
+    }
+    if mime == "application/pdf" {
+        if designcraft_render::pdf_needs_password(bytes) {
+            return Err(designcraft_render::PASSWORD_PROTECTED.into());
+        }
+        let page = a.page as usize;
+        let (w, h) = designcraft_render::pdf_page_size(bytes, page).ok_or("the PDF page could not be read")?;
+        let side = (w.max(h) * WEB_PDF_SCALE).clamp(64.0, MAX_WEB_PDF_SIDE) as u32;
+        let png = designcraft_render::pdf_page_png_options_checked(bytes, page, side, None, designcraft_render::shown_box(a));
+        return png.map_err(|e| e.to_string()).and_then(|png| if png.is_empty() { Err("the PDF page could not be drawn".into()) } else { Ok(png) });
+    }
+    if designcraft_images::too_large_to_decode(bytes) {
+        return Err("the picture is too large to convert to PNG".into());
+    }
+    designcraft_images::decode_rgba(bytes)
+        .and_then(|img| designcraft_images::png_from_rgba(img.width(), img.height(), img.into_raw()))
+        .ok_or_else(|| "unsupported or damaged picture".into())
+}
+
+/// The document HTML and reflowable EPUB are written from: they read embedded bytes only, in the
+/// formats browsers and readers show ([`designcraft_epub::is_web_image`]). Every used linked asset
+/// gets its output bytes embedded, every other picture a PNG (an EPS its preview, a PDF its page),
+/// and one that has none is emptied, which leaves it out, with a warning. The session's own assets
+/// stay as they are.
+fn web_pictures(d: &designcraft_doc::Document) -> Result<(Cow<'_, designcraft_doc::Document>, Vec<String>)> {
     // Match the exporter's reading order and visible story content (including Article exclusions),
     // not every asset in the document: unused or hidden graphics must not prevent an export.
     let used = designcraft_epub::used_assets(d);
-    let mut out = Cow::Borrowed(d);
     let mut warnings = Vec::new();
+    // A PDF with layers chosen for one placement gets an image of its own there. One that fails is
+    // left out: its page as the file has it could show what the choice hides.
+    let (layered, _) = rasterize_layered(d, WEB_PDF_SCALE * 72.0, Some(&used), &mut |e| {
+        warnings.push(format!("{e}; graphic omitted"));
+        Ok(())
+    })?;
+    let drawn = layered.as_ref().map(designcraft_epub::used_assets);
+    let mut out = layered.map_or(Cow::Borrowed(d), Cow::Owned);
     for id in used {
         let Some(a) = d.assets.get(&id) else { continue };
         let linked = a.data.is_linked();
@@ -91,36 +130,36 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
                 continue;
             }
         };
+        warnings.extend(got.warning);
         let bytes = got.bytes;
-        let eps = designcraft_images::is_eps(&bytes);
-        // Embedded bytes the writers read as they are; a linked asset's bytes are read here
-        // (the writers only see embedded data), and EPS is replaced by its preview.
-        if !eps && !linked {
+        // No data, or every placement of it has an image of its own by now.
+        if bytes.is_empty() || drawn.as_ref().is_some_and(|drawn| !drawn.contains(&id)) {
             continue;
         }
-        warnings.extend(got.warning);
-        let data = if eps {
-            let png = designcraft_images::eps_png(&bytes);
-            if png.is_none() {
-                warnings.push(format!("{}: unusable EPS preview; graphic omitted", a.name));
+        // Video and sound have no type of their own here: theirs is the document's.
+        let media = !got.proxied && designcraft_doc::media_kind(&a.mime).is_some();
+        let mime = if media { a.mime.as_str() } else { designcraft_images::mime(&bytes) };
+        let (mime, data) = if media || designcraft_epub::is_web_image(mime) {
+            // Embedded bytes the writers read as they are; a linked asset's bytes are read here
+            // (the writers only see embedded data).
+            if !linked && a.mime == mime {
+                continue;
             }
-            png.unwrap_or_default()
+            (mime, bytes.as_ref().clone())
         } else {
-            bytes.as_ref().clone()
+            let png = web_png(a, &bytes, mime).unwrap_or_else(|why| {
+                warnings.push(format!("{}: {why}; graphic omitted", a.name));
+                Vec::new()
+            });
+            ("image/png", png)
         };
         if let Some(a) = out.to_mut().assets.get_mut(&id) {
             let a = Arc::make_mut(a);
-            if eps {
-                a.mime = "image/png".into();
-            } else if got.proxied
-                && let Some(proxy) = &a.proxy
-            {
-                a.mime = proxy.mime.clone();
-            }
+            a.mime = mime.to_string();
             a.data = designcraft_doc::AssetData::embedded(data);
         }
     }
-    (out, warnings)
+    Ok((out, warnings))
 }
 
 pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
@@ -132,7 +171,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         generic_families: generic_families(&st.doc),
     };
     let paged = with_xref_pages(&st.doc, &st.doc, &s.cache);
-    let (doc, mut warnings) = eps_previews(&paged);
+    let (doc, mut warnings) = web_pictures(&paged)?;
     let text = designcraft_epub::export_html(&doc, &opts);
     warnings.extend(crate::cmd::buttons::export_warnings(&st.doc, designcraft_doc::ExportTarget::Html));
     match str_param(p, "path") {
@@ -391,8 +430,8 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|r| with_skipped(r, skipped));
     }
     let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);
-    let (epub_doc, eps_warnings) = eps_previews(&paged);
-    warnings.extend(eps_warnings);
+    let (epub_doc, picture_warnings) = web_pictures(&paged)?;
+    warnings.extend(picture_warnings);
     let bytes = designcraft_epub::export_epub(&epub_doc, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
     warnings.extend(
         designcraft_epub::images_without_alt(&epub_doc)
