@@ -72,7 +72,7 @@ pub use datamerge::{
 pub use designcraft_color as color;
 pub use designcraft_geom as geom;
 pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as edit_hit, item_pick as edit_pick};
-pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
+pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK, TextEdit};
 pub use file_info::FileInfo;
 pub use flattener_settings::FlattenerSettings;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};

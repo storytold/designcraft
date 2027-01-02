@@ -271,6 +271,12 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad("text.deleteSurrounding", "the IME text selection is not on character boundaries"))?;
         (before_range, after_range, st.doc.settings.track_changes && t.cell.is_none(), story.text.len())
     };
+    // The deletion and the commit are one change: a commit that is refused (in the endnote frame, one the frame can't
+    // keep) leaves the deletion out too, and the selection where it was.
+    let unchanged = {
+        let st = s.doc()?;
+        (st.doc.clone(), st.selection.clone())
+    };
     s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.deleteSurrounding", "no text insertion point"))?;
         let (shift, after_removed, before_removed) = {
@@ -317,8 +323,13 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
         sel.text = Some(TextSel { anchor: t.anchor.saturating_sub(shift), focus: t.focus.saturating_sub(shift), ..t });
         Ok(())
     })?;
-    if !commit.is_empty() {
-        insert(s, &json!({"text": commit}))?;
+    if !commit.is_empty()
+        && let Err(e) = insert(s, &json!({"text": commit}))
+    {
+        let st = s.doc_mut()?;
+        (st.doc, st.selection) = unchanged;
+        st.bump_revision();
+        return Err(e);
     }
     let st = s.doc()?;
     let (anchor, focus) = st.selection.text.map_or((0, 0), |t| (t.anchor, t.focus));
@@ -495,7 +506,9 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         if tracking && t.cell.is_none() {
             // Marked, not removed: the caret steps over the deleted text.
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
-            let pos = if forward { at.max(r.end.min(st.len())) } else { r.start.min(at) };
+            // `at` is where the text after the range starts now: past text marked deleted, or where typing tracked as
+            // inserted (taken out, not marked) was.
+            let pos = if forward { at } else { r.start.min(at) };
             sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
             for rr in removed {
                 d.adjust_text_ranges(t.story, rr, 0);

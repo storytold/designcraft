@@ -78,6 +78,9 @@ pub(super) const CONTEXT_TEXT: &[&str] = &[
     "cmd:edit.selectAll",
 ];
 
+/// Added to the text menu when the caret is in a footnote's or an endnote's text: back to its reference.
+pub(super) const CONTEXT_NOTE_REFERENCES: &[&str] = &["cmd:footnote.goToReference", "cmd:endnote.goToReference"];
+
 pub(super) const CONTEXT_CANVAS: &[&str] = &[
     "cmd:edit.undo",
     "cmd:edit.redo",
@@ -122,7 +125,16 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
             }
             v
         }
-        ContextMenu::Text => CONTEXT_TEXT.to_vec(),
+        ContextMenu::Text => {
+            let mut v = CONTEXT_TEXT.to_vec();
+            let applies: Vec<&'static str> =
+                CONTEXT_NOTE_REFERENCES.iter().copied().filter(|e| e.strip_prefix("cmd:").is_some_and(|id| super::state::enabled(app, id))).collect();
+            if !applies.is_empty() {
+                v.push("-");
+                v.extend(applies);
+            }
+            v
+        }
         ContextMenu::Canvas => CONTEXT_CANVAS.to_vec(),
     }
 }
