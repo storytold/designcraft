@@ -142,6 +142,8 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pos = r.start + designcraft_doc::XREF_MARK.len_utf8();
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t2 });
+        // A cell left selected would make the next keystroke replace its text, reference and all.
+        sel.cells = None;
         Ok(json!({"target": target, "pos": r.start}))
     })
 }

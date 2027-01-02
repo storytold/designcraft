@@ -225,3 +225,21 @@ fn the_pdf_links_a_reference_in_a_cell_to_its_destinations_page() {
         }
     }
 }
+
+/// The caret after an inserted reference is a caret in the cell's text: the cell selected before is
+/// not, or the next character typed would replace the whole cell, reference and all.
+#[test]
+fn typing_after_a_reference_put_in_a_selected_cell_keeps_it() {
+    let (mut s, f) = fixture(false);
+    run(&mut s, "table.toggleSelection", &json!({}));
+    assert!(s.doc().unwrap().selection.cells.is_some(), "the cell is selected");
+    run(&mut s, "xref.insert", &json!({"paragraph": "Results", "format": "Page Number"}));
+    let with_reference = cell_text(&s, f.sid, f.cell);
+    assert!(with_reference.contains(XREF_MARK) && with_reference.contains("See ."), "{with_reference:?}");
+
+    run(&mut s, "text.insert", &json!({"text": "x"}));
+    let typed = cell_text(&s, f.sid, f.cell);
+    assert_eq!(typed.replacen('x', "", 1), with_reference, "typing only adds to the text");
+    assert!(typed.contains(&format!("{XREF_MARK}x")), "typed after the reference: {typed:?}");
+    listed(&mut s, &f);
+}
