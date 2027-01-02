@@ -135,6 +135,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, mut warnings) = eps_previews(&paged);
     let text = designcraft_epub::export_html(&doc, &opts);
     warnings.extend(crate::cmd::buttons::export_warnings(&st.doc, designcraft_doc::ExportTarget::Html));
+    warnings.extend(super::hyperlinks::export_warnings(&doc, "HTML"));
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -399,6 +400,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             .into_iter()
             .map(|name| format!("{name}: no alt text (Object Export Options); exported as decorative (alt=\"\")")),
     );
+    warnings.extend(super::hyperlinks::export_warnings(&epub_doc, "reflowable EPUB"));
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]

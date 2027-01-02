@@ -5,7 +5,7 @@
 //! classes, local overrides become inline styles. Placed graphics become `<figure>` elements at
 //! their position in the reading order. Parent-page items (folios, running heads) are skipped.
 //! Tables become `<table>` elements, footnotes linked `aside`s after the paragraph that refers to
-//! them, and endnotes a linked section at the end.
+//! them, and endnotes a linked section at the end. Hyperlinks on text become `<a>` elements.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -25,6 +25,7 @@ mod html;
 mod markup;
 mod package;
 mod story_writer;
+mod text_links;
 
 #[cfg(test)]
 use chapters::{CHAPTER_MARK, link_across_chapters, nav_list, split_chapters};
@@ -40,6 +41,7 @@ pub use html::{Block, HtmlOptions, export_html, images_without_alt, reading_orde
 pub use markup::{EpubError, slug};
 pub use package::{FixedPage, contents_title, export_epub, export_fixed_epub};
 pub use story_writer::story_html;
+pub use text_links::{UnlinkedHyperlink, UnlinkedReason, unlinked_hyperlinks};
 
 #[derive(Clone, Debug)]
 pub struct EpubOptions {

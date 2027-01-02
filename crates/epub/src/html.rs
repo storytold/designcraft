@@ -2,6 +2,7 @@ use super::chapters::toc_entries;
 use super::css::stylesheet_with;
 use super::markup::{language_tag, xml_attr, xml_text};
 use super::story_writer::StoryWriter;
+use super::text_links::{Links, UnlinkedHyperlink, block_id};
 use super::*;
 
 /// Reading order of document content: (page, y, x) of each story's first frame and of graphics.
@@ -165,6 +166,8 @@ pub(crate) struct Body<'a> {
     pub(crate) toc: Vec<(String, String, u8)>,
     /// Asset names of the images written without alt text.
     no_alt: Vec<String>,
+    /// The text hyperlinks left out.
+    pub(crate) unlinked: Vec<UnlinkedHyperlink>,
 }
 
 /// Pre-order index of items on all spreads, built only when `order` contains top-level images.
@@ -190,6 +193,7 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
     if let Some(split) = split {
         writer.split = split.clone();
     }
+    writer.links = Links::new(doc, &order, true);
     let mut body = String::new();
     let mut toc = toc_entries(doc, &order);
     // `Document::item` searches every spread: one pre-order index for all the placed graphics.
@@ -200,14 +204,15 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
             // linked section instead.
             Block::Story(sid) if doc.endnote_story == Some(*sid) => {}
             Block::Story(sid) => {
-                let anchor = format!("s{k}");
+                let anchor = block_id(k);
                 let _ = write!(body, "<section id=\"{anchor}\">\n{}</section>\n", writer.story(*sid, epub.then_some(anchor.as_str())));
             }
             Block::Image(iid) => {
                 let Some(&it) = items.get(iid) else { continue };
                 let Some((markup, media)) = writer.graphic(it) else { continue };
+                let id = writer.links.block_attr(k);
                 if media {
-                    let _ = writeln!(body, "<figure>{markup}</figure>");
+                    let _ = writeln!(body, "<figure{id}>{markup}</figure>");
                     continue;
                 }
                 // Object Export Options: alignment and a page break before.
@@ -220,7 +225,7 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
                     css.push_str("page-break-before:always;break-before:page;");
                 }
                 let style = if css.is_empty() { String::new() } else { format!(" style=\"{}\"", xml_attr(&css)) };
-                let _ = writeln!(body, "<figure{style}>{markup}</figure>");
+                let _ = writeln!(body, "<figure{id}{style}>{markup}</figure>");
             }
         }
     }
@@ -232,7 +237,8 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
         }
         body.push_str(&endnotes);
     }
-    Body { html: body, images: writer.images, toc, no_alt: writer.no_alt }
+    let unlinked = writer.links.unlinked(doc);
+    Body { html: body, images: writer.images, toc, no_alt: writer.no_alt, unlinked }
 }
 
 /// Assets that HTML and reflowable EPUB export will read: placed graphics in reading order,
