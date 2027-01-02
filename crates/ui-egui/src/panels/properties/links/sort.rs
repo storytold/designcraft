@@ -51,8 +51,11 @@ pub(super) fn order(rows: &[Value], sort: Option<Sort>, page_of: impl Fn(&Value)
     let name = |r: &Value| r["name"].as_str().unwrap_or("").to_lowercase();
     let compare = |a: &Value, b: &Value| -> Ordering {
         match column {
-            // Links of the same name are told apart by their folders.
-            Column::Name => name(a).cmp(&name(b)).then_with(|| a["path"].as_str().unwrap_or("").cmp(b["path"].as_str().unwrap_or(""))),
+            // Links of the same name are told apart by their folders, and pages of one PDF by their numbers.
+            Column::Name => name(a)
+                .cmp(&name(b))
+                .then_with(|| a["path"].as_str().unwrap_or("").cmp(b["path"].as_str().unwrap_or("")))
+                .then_with(|| a["pdfPage"].as_u64().cmp(&b["pdfPage"].as_u64())),
             Column::Status => status_rank(a["status"].as_str().unwrap_or("")).cmp(&status_rank(b["status"].as_str().unwrap_or(""))),
             // A row on no page stays last whichever way the pages run.
             Column::Page => match (page_of(a), page_of(b)) {
