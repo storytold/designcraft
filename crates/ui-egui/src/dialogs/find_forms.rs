@@ -320,17 +320,17 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             status = Some(next_status(r));
         }
         if Button::new(tr("Change")).id_salt("find_change").enabled(selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone());
+            let r = super::run_find_change(app, d, found.clone());
             change = r.clone().ok();
             status = Some(changed(r));
         }
         if Button::new(tr("Change All")).id_salt("find_change_all").show(ui).clicked() {
-            let r = app.run("find.change", params.clone());
+            let r = super::run_find_change(app, d, params.clone());
             change = r.clone().ok();
             status = Some(changed(r));
         }
         if Button::new(tr("Change/Find")).id_salt("find_change_find").enabled(selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone());
+            let r = super::run_find_change(app, d, found.clone());
             change = r.clone().ok();
             let r = r.and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
@@ -343,9 +343,6 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             status = Some(r);
         }
     });
-    if let Some(change) = &change {
-        super::note_change(app, d, change);
-    }
     if let Some(status) = status {
         set_status(d, status, change.as_ref());
     }
@@ -917,6 +914,51 @@ mod tests {
         reopen_find(&mut h);
         super::super::confirm(h.state_mut()).unwrap();
         assert_eq!(story_text(&h), "aa b aa");
+    }
+
+    /// Find/Change from "a" to "aa" in All Documents, over "a b a" in front and `other` in a second document.
+    fn finding_in_two_documents(other: &str) -> egui_kittest::Harness<'static, DesignApp> {
+        let mut h = finding_a("text", "aa");
+        super::super::cancel(h.state_mut());
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.state_mut().run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": other})).unwrap();
+        h.state_mut().session.set_active(0);
+        reopen_find(&mut h);
+        set_scope(&mut h, "allDocuments");
+        h
+    }
+
+    fn set_scope(h: &mut egui_kittest::Harness<'_, DesignApp>, scope: &str) {
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("scope".into(), json!(scope));
+        h.run();
+    }
+
+    /// With All Documents, only the documents that a Change button changed count as changed: OK still changes the others.
+    #[test]
+    fn find_change_ok_changes_the_documents_that_a_change_left() {
+        // Change/Find is at the last match of the first document and goes on to the second one.
+        for (button, finds, other, changed) in [("Change", 1, "a", "aa b a"), ("Change/Find", 2, "a", "a b aa"), ("Change All", 0, "b", "aa b aa")] {
+            let mut h = finding_in_two_documents(other);
+            for _ in 0..finds {
+                kit::click(&mut h, BUTTON, "Find Next", 0);
+            }
+            kit::click(&mut h, BUTTON, button, 0);
+            assert_eq!(h.state().session.active_index(), Some(usize::from(button == "Change/Find")), "{button}");
+            h.state_mut().session.set_active(1);
+            assert_eq!(story_text(&h), other, "{button} left the second document");
+            if other == "b" {
+                let story = h.state().session.doc().unwrap().doc.stories.keys().next().unwrap().0;
+                h.state_mut().run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+                h.state_mut().run("text.insert", json!({"text": "a "})).unwrap();
+            }
+            set_scope(&mut h, "document");
+            super::super::confirm(h.state_mut()).unwrap();
+            assert!(story_text(&h).starts_with("aa"), "{button}, then OK in the second document: {}", story_text(&h));
+            h.state_mut().session.set_active(0);
+            reopen_find(&mut h);
+            assert_eq!(super::super::confirm(h.state_mut()).unwrap()["alreadyChanged"], json!(true), "{button}");
+            assert_eq!(story_text(&h), changed, "{button}, then OK in the first document");
+        }
     }
 
     #[test]

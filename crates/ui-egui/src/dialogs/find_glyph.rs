@@ -155,31 +155,21 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
         Err(e) => e,
     };
     let mut status = None;
-    let mut change = None;
     Row::new().id_salt("find_glyph_actions").show(ui, |ui, _| {
         if Button::new(tr("Find Next")).id_salt("find_glyph_next").enabled(find_ready).show(ui).clicked() {
             status = Some(next_status(app.run("find.next", params.clone())));
         }
         if Button::new(tr("Change")).id_salt("find_glyph_change").enabled(change_ready && selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone());
-            change = r.clone().ok();
-            status = Some(changed(r));
+            status = Some(changed(super::run_find_change(app, d, found.clone())));
         }
         if Button::new(tr("Change All")).id_salt("find_glyph_change_all").enabled(change_ready).show(ui).clicked() {
-            let r = app.run("find.change", params.clone());
-            change = r.clone().ok();
-            status = Some(changed(r));
+            status = Some(changed(super::run_find_change(app, d, params.clone())));
         }
         if Button::new(tr("Change/Find")).id_salt("find_glyph_change_find").enabled(change_ready && selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone());
-            change = r.clone().ok();
-            let r = r.and_then(|_| app.run("find.next", params.clone()));
+            let r = super::run_find_change(app, d, found.clone()).and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
         }
     });
-    if let Some(change) = &change {
-        super::note_change(app, d, change);
-    }
     if let Some(status) = status {
         super::find_forms::set_status(d, status, None);
     }

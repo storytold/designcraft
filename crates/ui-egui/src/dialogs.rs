@@ -4410,7 +4410,7 @@ fn find_query(d: &Dialog) -> Map<String, Value> {
     FIND_QUERY.iter().filter_map(|key| Some(((*key).to_owned(), d.fields.get(*key)?.clone()))).collect()
 }
 
-/// What each page of Find/Change last changed text with, by mode: the `query`, and the `documents` it changed or searched.
+/// What each page of Find/Change last changed text with, by mode: the `query`, and the `documents` it changed.
 const CHANGED_WITH: &str = "changedWith";
 
 /// What the page in front changes, wherever it searches.
@@ -4430,20 +4430,33 @@ fn find_documents(app: &DesignApp, d: &Dialog) -> Vec<u64> {
     app.session.active().map(|st| st.uid).into_iter().collect()
 }
 
-/// The documents that the query of the page in front has changed or searched.
+/// The documents that the query of the page in front has changed.
 fn changed_documents(d: &Dialog) -> Vec<u64> {
     let change = d.fields.get(CHANGED_WITH).and_then(|changed| changed.get(find_mode(d)));
     let documents = change.filter(|change| change["query"] == change_query(d)).and_then(|change| change["documents"].as_array());
     documents.into_iter().flatten().filter_map(Value::as_u64).collect()
 }
 
-/// Keep the query of a `find.change` that changed something (`result`), so that OK does not run it again.
-fn note_change(app: &DesignApp, d: &mut Dialog, result: &Value) {
-    if result["count"].as_u64().is_none_or(|count| count == 0) {
+/// Runs `find.change` and keeps its query with the documents it changed, so that OK does not change them again.
+fn run_find_change(app: &mut DesignApp, d: &mut Dialog, params: Value) -> Result<Value, String> {
+    let before: Vec<_> = app.session.documents().iter().map(|st| (st.uid, st.doc.clone())).collect();
+    let result = app.run("find.change", params);
+    // A command can touch the document without a match, as when it ends a data merge preview.
+    if result.as_ref().is_ok_and(|result| result["count"] == json!(0)) {
+        return result;
+    }
+    let edited = |uid: u64, doc| before.iter().any(|(was, old)| *was == uid && !std::sync::Arc::ptr_eq(old, doc));
+    note_change(d, app.session.documents().iter().filter(|st| edited(st.uid, &st.doc)).map(|st| st.uid).collect());
+    result
+}
+
+/// Adds the documents (`changed`, by uid) that the query of the page in front has changed.
+fn note_change(d: &mut Dialog, changed: Vec<u64>) {
+    if changed.is_empty() {
         return;
     }
     let mut documents = changed_documents(d);
-    documents.extend(find_documents(app, d));
+    documents.extend(changed);
     documents.sort_unstable();
     documents.dedup();
     let (mode, change) = (find_mode(d), json!({"query": change_query(d), "documents": documents}));
@@ -4452,7 +4465,7 @@ fn note_change(app: &DesignApp, d: &mut Dialog, result: &Value) {
     }
 }
 
-/// Whether OK would search a document that the query has changed or searched already.
+/// Whether OK would search a document that the query has changed already.
 fn already_changed(app: &DesignApp, d: &Dialog) -> bool {
     let changed = changed_documents(d);
     find_documents(app, d).iter().any(|uid| changed.contains(uid))
@@ -5782,11 +5795,11 @@ fn confirm_find_change(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Stri
             app.status_announced(crate::i18n::tr(&app.ui.language, find_forms::NOT_CHANGED_AGAIN).to_string());
             Ok(json!({"count": 0, "alreadyChanged": true}))
         }
-        _ => app.run("find.change", find_change_params(&d)),
+        _ => {
+            let params = find_change_params(&d);
+            run_find_change(app, &mut d, params)
+        }
     };
-    if let Ok(result) = &result {
-        note_change(app, &mut d, result);
-    }
     app.last_find = find_query(&d);
     // Confirmation consumes retained bounds before closing, even on an error.
     app.session.reset_find_scope();
