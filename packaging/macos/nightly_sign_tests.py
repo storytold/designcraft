@@ -493,6 +493,20 @@ class Verify(unittest.TestCase):
 
 
 class Build(unittest.TestCase):
+    def test_rosetta_can_compile_the_intel_bundle_but_cannot_smoke_it(self):
+        # Match the shared producer's x86_64 shell on Apple silicon. Stop before any build.
+        rosetta = """
+            uname() { if [[ "$1" == -s ]]; then echo Darwin; else echo x86_64; fi; }
+            function /usr/sbin/sysctl { echo 1; }
+        """
+        build = subprocess.run(["bash", "-c", rosetta + "APPLE_CERTIFICATE=fixture; . ./nightly.sh --arch x86_64"],
+                               cwd=HERE, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(build.returncode, 0)
+        self.assertIn("compilation must not receive signing configuration", build.stderr)
+        smoke = subprocess.run(["bash", "-c", rosetta + ". ./nightly-lib.sh && mac_nightly_native_runner x86_64"],
+                               cwd=HERE, timeout=10)
+        self.assertEqual(smoke.returncode, 1)
+
     def test_unsigned_archive_has_launcher_layout_and_keeps_all_notices(self):
         f = Fixture(self)
         fonts = {"fixture-one": b"generated font notice one", "fixture-two": b"generated font notice two"}
