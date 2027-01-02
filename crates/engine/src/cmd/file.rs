@@ -29,6 +29,9 @@ pub(crate) use package::keep_font_scope;
 pub(crate) use place::{
     crop_pdf, crop_pdf_from, document_of, natural_size, pdf_page, pdf_page_info, policy_color, prepare_placed, read_source, validate_placement,
 };
+// (the files a package links to are read only where there is a file system)
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use place::placeable_size;
 pub use registry::specs;
 pub(crate) use save::keep_title;
 pub(crate) use snippets::{snippet_bytes, snippet_place};

@@ -1163,10 +1163,12 @@ pub struct OutputBytes {
 
 impl Asset {
     /// The bytes an export uses: the original (a changed linked file's current bytes, with a
-    /// warning), or for a missing or unreadable one its proxy, with a warning. `Err` when
-    /// there is neither.
+    /// warning), or for a missing or unreadable one its proxy, with a warning. So for a link
+    /// nothing was read from that has a proxy (an IDML link to a file that can't be placed).
+    /// `Err` when there is neither.
     pub fn output_bytes(&self) -> std::result::Result<OutputBytes, Unavailable> {
-        match self.data.load_for_output() {
+        let original = if self.data.is_empty() && self.proxy.is_some() { Err(Unavailable::Missing) } else { self.data.load_for_output() };
+        match original {
             Ok((bytes, false)) => Ok(OutputBytes { bytes, warning: None, proxied: false }),
             Ok((bytes, true)) => Ok(OutputBytes {
                 bytes,

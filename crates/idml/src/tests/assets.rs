@@ -182,6 +182,27 @@ fn import_idml_linked_converts_each_resolved_link_before_reading_the_next() {
     assert!(imported.document.assets.values().all(|a| a.storage == designcraft_doc::Storage::Linked && a.data.embedded_bytes().is_none()));
 }
 
+/// A file the reader finds and can't use (it answers with no bytes): its graphics keep the link,
+/// a bare name too, and hold no data. They share an asset, which has the preview any one of them
+/// stores.
+#[test]
+fn graphics_of_a_file_that_cannot_be_used_keep_their_link_and_share_a_preview() {
+    let png = designcraft_images::png_from_rgba(4, 3, vec![255; 48]).unwrap();
+    let preview = std::sync::Arc::new(png);
+    for (uri, link) in [(PHOTO, "/photos/wedding day/couple.jpg"), ("couple.jpg", "couple.jpg")] {
+        let frames = [frame(1, 0.0, 0.0, &image(1, uri, None)), frame(2, 100.0, 0.0, &image(2, uri, None))];
+        for holder in ["im1", "im2"] {
+            let previews = std::collections::HashMap::from([(holder.to_string(), std::sync::Arc::clone(&preview))]);
+            let d = import_idml_report_with_previews(&package(&frames), &|_| Some(Vec::new()), &previews).unwrap().document;
+            assert_eq!(d.assets.len(), 1, "{uri}, {holder}");
+            let a = d.assets.values().next().unwrap();
+            assert_eq!(a.link.as_deref(), Some(link), "{uri}, {holder}");
+            assert!(a.data.is_empty(), "{uri}, {holder}");
+            assert_eq!(a.proxy.as_ref().and_then(|p| p.data.embedded_bytes()), Some(&preview), "{uri}, {holder}");
+        }
+    }
+}
+
 #[test]
 fn malformed_native_graphic_layer_parents_cannot_cycle_or_overflow_xml_depth() {
     let mut d = import_idml(&package(&[frame(1, 0.0, 0.0, &image(1, PHOTO, None))])).unwrap();

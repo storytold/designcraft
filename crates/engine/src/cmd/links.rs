@@ -1989,6 +1989,10 @@ fn embed(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
+    // Nothing was read from the file, so there is nothing to embed.
+    if a.data.is_empty() && a.link.is_some() {
+        return Err(bad(ID, format!("{}: the linked file is missing; relink it, then embed it", a.name)));
+    }
     let bytes = a.data.load().map_err(|e| bad(ID, format!("{}: {e}", a.name)))?;
     // A link without a hash would be taken for a copy saved before linked storage.
     let hash = a.link_hash.clone().or_else(|| a.link.is_some().then(|| crate::asset_io::content_hash(&bytes)));

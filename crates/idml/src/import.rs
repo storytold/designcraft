@@ -101,13 +101,16 @@ pub struct Imported {
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
+/// `read_link` gives a file's bytes, `None` when there is no file, and no bytes (an empty vector)
+/// for a file that is there and can't be used: that graphic keeps its link and holds no data.
 pub fn import_idml_report(bytes: &[u8], read_link: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Imported> {
     import_idml_report_with_previews(bytes, read_link, &HashMap::new())
 }
 
 /// [`import_idml_report`], with stand-in images for graphics whose file neither the package nor
 /// `read_link` provides: `previews` maps a graphic's `Self` to an image (an InDesign document's
-/// screen preview of a linked file). The graphic keeps its link, so relinking replaces it.
+/// screen preview of a linked file). The graphic keeps its link, so relinking replaces it. The
+/// preview of a file that can't be used ([`import_idml_report`]) is the graphic's proxy, not its data.
 pub fn import_idml_report_with_previews(
     bytes: &[u8],
     read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
