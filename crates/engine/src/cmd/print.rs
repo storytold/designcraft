@@ -39,11 +39,20 @@ pub(crate) use job::build_job;
 pub use job::job_options;
 pub(crate) use order::PageOrder;
 
+/// The CUPS-only command is documented on every host, but registered only on Unix.
+pub(super) fn printer_media_spec() -> CommandSpec {
+    #[cfg(unix)]
+    let run: super::Run = printers::printer_media;
+    #[cfg(not(unix))]
+    let run: super::Run = |_, _| Err(super::bad("file.printerMedia", "CUPS printer media is unavailable on this platform"));
+    cmd!(query "file.printerMedia", "Printer Paper Sizes", [], None, "{printer} → {sizes: [{key, label, width, height (pt)}], default}", super::always, run)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.printers", "Printers", [], None, "{} → {printers: [names], default}", super::always, |_, _| Ok(printers::printers())),
         #[cfg(unix)]
-        cmd!(query "file.printerMedia", "Printer Paper Sizes", [], None, "{printer} → {sizes: [{key, label, width, height (pt)}], default}", super::always, printers::printer_media),
+        printer_media_spec(),
         cmd!(
             query "file.paperSizes",
             "Paper Sizes",
