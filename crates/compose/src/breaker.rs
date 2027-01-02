@@ -334,7 +334,7 @@ fn is_cjk(c: char) -> bool {
     crate::upright_in_vertical(c) || matches!(c as u32, 0x3000..=0x303F)
 }
 
-fn kinsoku_allows(a: char, b: char) -> bool {
+pub(crate) fn kinsoku_allows(a: char, b: char) -> bool {
     const NO_START: &str = "、。，．・：；？！ー）」』】〕〉》｝］〙〗ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々〻ゝゞヽヾ!),.:;?]}";
     const NO_END: &str = "（「『【〔〈《｛［〘〖([{";
     !NO_START.contains(b) && !NO_END.contains(a)
@@ -1105,21 +1105,148 @@ fn mojikumi_shrink_sums(glyphs: &[Glyph], items: &[Item], item_glyphs: &[usize])
     sums
 }
 
-/// An overfull line (`dz` = what it overruns by, the shrink it has) takes the mojikumi squeeze between glyphs `span`
-/// (plus `edge`, what the line's two edges close up) at no cost, as in InDesign: a line that fits by squeezing within
-/// the table isn't a tight line. Not under push out first or only: InDesign ends the line before the character even
-/// where the line could close up to take it in. Not in a paragraph without CJK text either, whose breaks the kinsoku
-/// type leaves alone. Returns the new overrun and shrink. A line left overrunning by a rounding error fits exactly.
-fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize, usize), edge: f64, fit_eps: f64) -> (f64, f64) {
-    let (d, z0) = dz;
-    if d >= 0.0 || !sp.kinsoku_cjk || sp.kinsoku_priority >= 2 {
-        return (d, z0);
+/// The last place before a break where the line could end too (or the paragraph start), and what lies between the two.
+#[derive(Clone, Copy, Default)]
+struct PreviousBreak {
+    /// The first box after it.
+    first: usize,
+    /// Where that box's glyph ends, were it the last of its line with the gap after it closed up (in the running widths
+    /// of [`PrefixSums`]).
+    first_end: f64,
+    /// The last box before the break.
+    last: usize,
+}
+
+/// For each break item, the [`PreviousBreak`]. Hyphenation and emergency points divide a word only when they must, so
+/// they don't count as places to break.
+fn previous_breaks(items: &[Item], item_glyphs: &[usize], glyphs: &[Glyph], sw: &[f64], sp: &Spacing) -> Vec<PreviousBreak> {
+    let after = |first: usize, last: usize| {
+        let g = &glyphs[item_glyphs[first]];
+        let end_gap = crate::mojikumi::end_elastic(g, sp.justify, true)[1] + g.moji.shrink;
+        PreviousBreak { first, first_end: sw[first + 1] - right_hang(g, track_hang(Some(g), sp, false), sp) - end_gap, last }
+    };
+    let mut out = vec![PreviousBreak::default(); items.len()];
+    // The first box after the last place to break. It changes only at the next box, so items with no box between them
+    // (the fill and the break of a forced line end) stand at one place.
+    let mut first: Option<usize> = None;
+    let mut last = 0;
+    let mut at_break = true;
+    for (b, it) in items.iter().enumerate() {
+        let is_break = match it.kind {
+            Kind::Penalty => it.p < INF,
+            Kind::Glue => b > 0 && items[b - 1].kind == Kind::Box,
+            Kind::Box => {
+                last = b;
+                if at_break {
+                    first = Some(b);
+                    at_break = false;
+                }
+                false
+            }
+        };
+        if !is_break {
+            continue;
+        }
+        if let Some(first) = first {
+            out[b] = after(first, last);
+        }
+        at_break |= !it.auto && !it.emergency;
     }
-    let last = sqp.len().saturating_sub(1);
-    let (from, to) = (span.0.min(last), span.1.min(last));
-    let free = (sqp[to] - sqp[from] + edge).clamp(0.0, z0).min(-d);
+    out
+}
+
+/// What push in first does with the mojikumi shrink of an overfull line.
+#[derive(Clone, Copy, PartialEq)]
+enum Squeeze {
+    /// The line may end where the text overflows: it ends there, and closes up nothing.
+    None,
+    /// Kinsoku forbids the break where the text overflows: the line closes up to take the character in, at no cost.
+    Free,
+    /// Neither (the text overflows inside a word): the line is rated by how tight it is.
+    Rated,
+}
+
+/// Applies `squeeze` to an overfull line: `dz` is what it overruns by and the shrink it has, `gaps` the part of that
+/// shrink the mojikumi table gives at the line's two edges and between its characters. The edges close up at no cost
+/// whatever `squeeze` is. Returns the new overrun and shrink. A line left overrunning by a rounding error fits exactly.
+fn push_in(squeeze: Squeeze, dz: (f64, f64), gaps: (f64, f64), fit_eps: f64) -> (f64, f64) {
+    let (d, z0) = dz;
+    let edges = gaps.0.clamp(0.0, z0);
+    let between = gaps.1.clamp(0.0, z0 - edges);
+    let free = (if squeeze == Squeeze::Free { edges + between } else { edges }).min(-d);
     let d = d + free;
-    (if d < 0.0 && d > -fit_eps { 0.0 } else { d }, z0 - free)
+    let d = if d < 0.0 && d > -fit_eps { 0.0 } else { d };
+    (d, z0 - free - if squeeze == Squeeze::None { between } else { 0.0 })
+}
+
+/// Push in first, for the lines of one pass; under any other kinsoku type, or without CJK text, it changes nothing.
+///
+/// It closes up the spacing of the mojikumi table between characters only to keep kinsoku: where the text overflows at
+/// a place the line may end, InDesign ends it there and closes up nothing (observed, InDesign 2026); where kinsoku
+/// forbids that break it closes up as far as it takes, and the line isn't a tight one (observed, InDesign 20.4.1 and
+/// 2026).
+struct PushIn<'a> {
+    /// The running widths of [`PrefixSums`].
+    sw: &'a [f64],
+    /// [`mojikumi_shrink_sums`]; empty when push in first is off.
+    shrink: Vec<f64>,
+    previous: Vec<PreviousBreak>,
+    /// The first box at or after each item.
+    next_box: Vec<usize>,
+    /// The boxes kinsoku keeps off the start of a line.
+    held: Vec<bool>,
+}
+
+impl<'a> PushIn<'a> {
+    fn new(items: &[Item], item_glyphs: &[usize], glyphs: &[Glyph], sw: &'a [f64], sp: &Spacing) -> Self {
+        if !sp.kinsoku_cjk || sp.kinsoku_priority != 1 {
+            return Self { sw, shrink: Vec::new(), previous: Vec::new(), next_box: Vec::new(), held: Vec::new() };
+        }
+        let mut next_box = vec![items.len(); items.len()];
+        for (i, it) in items.iter().enumerate().rev() {
+            next_box[i] = if it.kind == Kind::Box { i } else { next_box.get(i + 1).copied().unwrap_or(items.len()) };
+        }
+        let held = items.iter().zip(item_glyphs).map(|(it, &g)| it.kind == Kind::Box && g > 0 && glyphs[g - 1].kinsoku && !glyphs[g - 1].no_break);
+        Self {
+            sw,
+            shrink: mojikumi_shrink_sums(glyphs, items, item_glyphs),
+            previous: previous_breaks(items, item_glyphs, glyphs, sw, sp),
+            next_box,
+            held: held.collect(),
+        }
+    }
+
+    /// For the line from the box `start` to the break item `end`, whose text reaches the measure at `limit` (in the
+    /// running widths).
+    fn squeeze(&self, end: usize, start: usize, limit: f64) -> Squeeze {
+        let p = self.previous[end];
+        if p.first > start && p.first_end > limit {
+            return Squeeze::None;
+        }
+        // The first box on the line, which starts it or fits, is not the one that overflows. A last box that overflows only
+        // where the line ends (its gap there is wider) is. The widths can run back (tracking can make an advance
+        // negative), so they are read in order, which stops within the line.
+        let first = p.first.max(start);
+        // Empty for a line with no more boxes.
+        let ends = self.sw.get(first + 2..=p.last.max(first + 1)).unwrap_or_default();
+        let over = first + 1 + ends.iter().position(|&end| end > limit).unwrap_or(ends.len());
+        if self.held.get(over).copied().unwrap_or(false) { Squeeze::Free } else { Squeeze::Rated }
+    }
+
+    /// The overrun and shrink `dz` of the line from node `n` to the break item `end`, after what push in first closes
+    /// up. `span` is the line's glyphs, `limit` where its measure ends in the running widths.
+    fn close_up(&self, dz: (f64, f64), n: &Node, end: (usize, &Item), span: (usize, usize), limit: f64, fit_eps: f64) -> (f64, f64) {
+        if dz.0 >= 0.0 || self.shrink.is_empty() {
+            return dz;
+        }
+        let glyphs = self.shrink.len() - 1;
+        let (from, to) = (span.0.min(glyphs), span.1.min(glyphs));
+        let squeeze = self.squeeze(end.0, self.next_box[n.pos], limit + n.start_shrink + fit_eps);
+        // The end's elasticity is counted against the shrink the last glyph has inside a line.
+        let last = to.saturating_sub(1).max(from);
+        let edges = n.start_shrink + self.shrink[to] - self.shrink[last] + end.1.edge_elastic[1];
+        push_in(squeeze, dz, (edges, self.shrink[last] - self.shrink[from]), fit_eps)
+    }
 }
 
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
@@ -1129,7 +1256,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
-    let sqp = mojikumi_shrink_sums(glyphs, items, item_glyphs);
+    let push_in = PushIn::new(items, item_glyphs, glyphs, &sw, sp);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -1183,13 +1310,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // trailing word on a ragged line) fits exactly.
             let d = target - l;
             let d = if d < 0.0 && d > -fit_eps { 0.0 } else { d };
-            // All the spacing the mojikumi table allows to be closed up (between characters, at the
-            // line start and at the line end) is taken first, at no cost: as in InDesign, a line
-            // that fits by squeezing within the table isn't a tight line. Not under push out first
-            // or only: InDesign ends the line before the character even where the line could close
-            // up to take it in.
-            let (d, z0) =
-                free_squeeze_of_line(sp, (d, z[0]), &sqp, (item_glyphs[n.pos], item_glyphs[b]), it.edge_elastic[1] + n.start_shrink, fit_eps);
+            let (d, z0) = push_in.close_up((d, z[0]), &n, (b, &it), (item_glyphs[n.pos], item_glyphs[b]), target + n.tw, fit_eps);
             z[0] = z0;
             // Word spaces take the stretch past every tier; a line without one opens its CJK
             // characters (every box after the break at `n.pos` is on this line). A no-break
@@ -1597,6 +1718,23 @@ mod tests {
             assert!(!has_dot_letters(['P', 'e', mark].into_iter(), 3), "{mark:?}");
             assert!(has_dot_letters(['P', 'e', mark, 'r'].into_iter(), 3), "{mark:?}");
         }
+    }
+
+    #[test]
+    fn push_in_looks_for_the_overflow_on_the_line_and_not_on_the_one_before() {
+        // Six boxes with no place to break between them. The line starts at the fourth, after an emergency break; the
+        // second ran past this line's measure before the third, of negative width, ran back.
+        let sw = [0.0, 10.0, 40.0, 5.0, 10.0, 15.0, 25.0];
+        let push_in = |held: [bool; 6]| PushIn {
+            sw: &sw,
+            shrink: vec![0.0; 7],
+            previous: vec![PreviousBreak { first: 0, first_end: 10.0, last: 5 }; 6],
+            next_box: (0..6).collect(),
+            held: held.to_vec(),
+        };
+        // The sixth box overflows. Kinsoku holding the second says nothing about it.
+        assert!(push_in([false, true, false, false, false, false]).squeeze(5, 3, 20.0) == Squeeze::Rated);
+        assert!(push_in([false, false, false, false, false, true]).squeeze(5, 3, 20.0) == Squeeze::Free);
     }
 
     #[test]

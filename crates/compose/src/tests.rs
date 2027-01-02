@@ -11239,7 +11239,9 @@ fn mojikumi_push_in_reduces_middle_dots_first_and_never_a_full_stop() {
     let family = "Mojikumi Reduction";
     let font = designcraft_fonts::testing::font_mapping(family, &[('漢', '‰'), ('・', '‰'), ('、', '‰'), ('。', '‰'), ('」', '‰')]).unwrap();
     designcraft_fonts::FontDb::global().add_font(font);
-    let first = "漢・漢、漢。漢漢」";
+    // Two brackets, so that the last ideograph still fits: a line that may end before the character that
+    // overflows closes up nothing.
+    let first = "漢・漢、漢。漢漢」」";
     let para = ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), kinsoku_type: Some("KinsokuPushInFirst".into()), ..Default::default() };
     let compose = |text: &str, width: f64| {
         let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 300.0), para.clone());
@@ -17552,9 +17554,9 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
 fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeezing() {
     use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
     // Every gap between two ideographs is half an em that may close up. A measure that holds the
-    // text only with the gaps most of the way closed is still one line: squeezing within the table
-    // is free, so the composer doesn't give the line up for two looser ones.
-    let text = "漢漢漢漢漢";
+    // brackets only with the gaps most of the way closed is still one line: squeezing within the table
+    // to keep them off the next line is free, so the composer doesn't give the line up for two looser ones.
+    let text = "漢漢漢」」";
     let (mut d, sid, fid) =
         doc_with(text, Rect::new(0.0, 0.0, 600.0, 100.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..Default::default() });
     Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
@@ -17575,7 +17577,7 @@ fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeez
     let natural = width(&d);
     d.story_mut(sid).unwrap().paras[0].para.mojikumi = None;
     let gaps = natural - width(&d);
-    assert!(gaps > 1.0, "the four gaps are in the advances: {gaps}");
+    assert!(gaps > 1.0, "the two gaps are in the advances: {gaps}");
     d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Gaps".into());
     // The measure leaves room for a hundredth of the gaps.
     let measure = natural - 0.99 * gaps;
@@ -19399,4 +19401,130 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
     assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
     assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
+}
+
+/// Japanese text with every character an em wide, set by the paragraph composer with InDesign's Japanese defaults
+/// (justified, push in first, half-width punctuation at the line end), in a measure of `ems`.
+fn em_wide_lines(text: &str, ems: f64, attrs: ParaAttrs) -> Vec<usize> {
+    em_wide_lines_tracked(text, ems, attrs, 0..0)
+}
+
+/// [`em_wide_lines`] with half an em of tracking after the characters in `tracked`.
+fn em_wide_lines_tracked(text: &str, ems: f64, attrs: ParaAttrs, tracked: std::ops::Range<usize>) -> Vec<usize> {
+    let family = "DC Test Push In Em";
+    let chars: Vec<char> = "国あいうえおかきくけこさしすせそた、。「」".chars().collect();
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(family, &chars.iter().map(|&c| (c, '\u{2014}')).collect::<Vec<_>>()).unwrap());
+    let face = designcraft_fonts::FontDb::global().face(family, "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 10.0;
+    let (mut d, sid, _) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, ems * em + 0.001, 400.0),
+        ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), align: attrs.align.or(Some(Align::LeftJustified)), ..attrs },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some(family.into());
+        f.over.size = Some(10.0);
+    });
+    if !tracked.is_empty() {
+        d.story_mut(sid).unwrap().format_chars(tracked, |f| f.over.tracking = Some(500.0));
+    }
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn push_in_first_closes_up_only_where_kinsoku_forbids_the_break() {
+    // InDesign 2026 (observed, issue #4661): where the text overflows at a character a line may start with, the line
+    // ends there and the comma keeps its half em, as under push out only (which never closes up).
+    let push_out_only = || ParaAttrs { kinsoku_type: Some("KinsokuPushOutOnly".into()), ..Default::default() };
+    let free_to_break = "あいう、えおかきくけこさし、すせそたあいう、えおかきくけこ";
+    for tenth in [95, 98, 100, 105, 108] {
+        let ems = f64::from(tenth) / 10.0;
+        assert_eq!(em_wide_lines(free_to_break, ems, ParaAttrs::default()), em_wide_lines(free_to_break, ems, push_out_only()), "{ems} em");
+    }
+    // A comma fits only by closing up the first: さ, which may start a line, does not follow it.
+    let comma = "あいう、えおかきくけ、さしすせそた";
+    assert_eq!(em_wide_lines(comma, 11.0, ParaAttrs::default())[0], "あいう、えおかきくけ、".chars().count());
+    // Where the break would leave a closing mark at the line start, or an opening bracket at the line end, the line
+    // closes up to take the character in.
+    for text in [comma, "国国国、国国国国国国。国国国国", "あいう、えおかきく「けこ」さしすせそた"] {
+        assert!(em_wide_lines(text, 10.0, ParaAttrs::default())[0] > em_wide_lines(text, 10.0, push_out_only())[0], "{text}");
+    }
+}
+
+#[test]
+fn push_in_first_treats_a_line_before_a_forced_line_break_like_any_other() {
+    let push_out_only = || ParaAttrs { kinsoku_type: Some("KinsokuPushOutOnly".into()), ..Default::default() };
+    // さ, the last character before the forced break, may start a line: the comma doesn't close up for it.
+    let (allowed, forbidden) = ("あいう、えおかきくけさ\u{2028}こさし", "国国国、国国国国国国。\u{2028}国国国国");
+    for align in [Align::Left, Align::LeftJustified] {
+        let lines = |text: &str, ems: f64, attrs: ParaAttrs| em_wide_lines(text, ems, ParaAttrs { align: Some(align), ..attrs });
+        for ems in [10.5, 10.7, 10.9] {
+            assert_eq!(lines(allowed, ems, ParaAttrs::default()), lines(allowed, ems, push_out_only()), "{align:?}, {ems} em");
+        }
+        // A full stop there may not: it is taken in.
+        assert!(lines(forbidden, 10.0, ParaAttrs::default())[0] > lines(forbidden, 10.0, push_out_only())[0], "{align:?}");
+    }
+}
+
+#[test]
+fn tracking_that_hangs_at_the_line_end_does_not_stop_a_push_in() {
+    // In ragged text the tracking after a line's last character hangs. The ideograph before the full stop fits with its
+    // tracking hanging, so the full stop, which overflows, is taken in by closing up the commas.
+    let text = "国、国、国国。国国国国";
+    let tracked = text.find('。').unwrap() - '国'.len_utf8()..text.find('。').unwrap();
+    let attrs = ParaAttrs { align: Some(Align::Left), ..Default::default() };
+    assert_eq!(em_wide_lines_tracked(text, 6.2, attrs, tracked)[0], "国、国、国国。".chars().count());
+}
+
+#[test]
+fn a_word_that_overflows_is_not_closed_up_for_free_by_the_bracket_before_it() {
+    // Kinsoku keeps the bracket with the word, but the line overflows between two letters. The gaps between the letters
+    // may close up; taking one more letter in that way is a tight line, and a looser one is better.
+    for align in [Align::Left, Align::LeftJustified] {
+        let attrs = ParaAttrs { align: Some(align), hyphenate: Some(false), ..Default::default() };
+        let lines = lines_under_a_gap("「abcdef漢漢漢漢", (18, 18), 0.0, attrs, 40.0);
+        assert!(lines[0] < "「abcde".chars().count(), "{align:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_ruby_group_that_overflows_is_not_closed_up_for_free() {
+    // Group ruby keeps its four ideographs on one line, but not by kinsoku: closing up the gaps to take the group in is a
+    // tight line, and the line ends before the group.
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let text = "漢".repeat(16);
+    let attrs = ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), align: Some(Align::Left), ..Default::default() };
+    let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 62.5, 800.0), attrs);
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 12,
+            side_class: 12,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let group = 4 * '漢'.len_utf8()..8 * '漢'.len_utf8();
+    d.story_mut(sid).unwrap().format_chars(group.clone(), |f| {
+        f.over.ruby = Some("かんじ".into());
+        f.over.ruby_type = Some(designcraft_doc::ruby::RubyType::Group);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs)[0].range.end, group.start);
+}
+
+#[test]
+fn a_kinsoku_set_keeps_an_ascii_bracket_with_its_word_by_closing_up() {
+    // The set forbids a line to end with the bracket, though neither it nor the letter after it is CJK text: the letter
+    // that overflows is taken in like any character kinsoku holds.
+    let set = designcraft_doc::cjk::Kinsoku { name: "Test".into(), no_end: "(".into(), ..Default::default() };
+    let attrs = ParaAttrs { hyphenate: Some(false), kinsoku: Some(Some(set)), ..Default::default() };
+    let lines = lines_under_a_gap("漢漢漢漢(abcd漢漢漢漢漢漢", (12, 12), 0.0, attrs, 61.0);
+    assert!(lines[0] >= "漢漢漢漢(abcd".chars().count(), "{lines:?}");
 }

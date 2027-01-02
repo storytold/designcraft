@@ -57,6 +57,9 @@ pub struct Glyph {
     pub space: f64,
     /// Resolved CJK boundary constraint, independent of glyph outlines.
     pub break_after: Option<bool>,
+    /// Kinsoku (the paragraph's set, or the built-in rules) forbids a line break after this glyph. `break_after` can
+    /// forbid one for other reasons (ruby, jidori).
+    pub kinsoku: bool,
     pub cjk_hang: f64,
     /// The tracking after this glyph, which hangs past the measure when the glyph ends a line (as in
     /// InDesign, where a line that fits but for its last glyph's tracking is not overset).
@@ -1539,6 +1542,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         tcy_offset: [p.tate_chu_yoko_x_offset, p.tate_chu_yoko_y_offset],
         space: face.advance(face.glyph_for(' ')) * k * p.h_scale,
         break_after: None,
+        kinsoku: false,
         cjk_hang: 0.0,
         track_hang: 0.0,
         moji: crate::mojikumi::Metrics { explicit_before: p.leading_aki.is_some(), explicit_after: p.trailing_aki.is_some(), ..Default::default() },
@@ -1819,6 +1823,7 @@ fn shape_segment(
             tcy_offset: [p.tate_chu_yoko_x_offset, p.tate_chu_yoko_y_offset],
             space,
             break_after: None,
+            kinsoku: false,
             cjk_hang: 0.0,
             track_hang,
             moji: crate::mojikumi::Metrics {
