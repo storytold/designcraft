@@ -26,11 +26,12 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             d.page_removed_floor,
             Arc::clone(&d.page_removed_at),
             Arc::clone(&d.pasteboard_bounds),
+            (d.preview_stash.clone(), d.preview_record),
         )
     });
     let report = s.run_script(&steps);
     if let Some(st) = s.active_mut()
-        && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds)) = &before
+        && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds, preview)) = &before
         && st.uid == *uid
     {
         if report.failed.is_some() {
@@ -41,6 +42,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             st.page_removal_seq = *page_removal_seq;
             st.page_removed_floor = *page_removed_floor;
             st.page_removed_at = Arc::clone(page_removed_at);
+            (st.preview_stash, st.preview_record) = preview.clone();
             if !Arc::ptr_eq(&st.pasteboard_bounds, pasteboard_bounds) && *st.pasteboard_bounds != **pasteboard_bounds {
                 st.pasteboard_bounds = Arc::clone(pasteboard_bounds);
                 st.pasteboard_revision = st.pasteboard_revision.wrapping_add(1);

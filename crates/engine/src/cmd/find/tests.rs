@@ -578,12 +578,12 @@ fn find_scope_real_preview_restores_before_resolving_bounds() {
     let p = json!({"find": "red", "change": "blue", "scope": "selection"});
     assert_eq!(s.execute("find.find", &p).unwrap().as_array().unwrap().len(), 2);
     let history = s.doc().unwrap().history.undo.len();
+    // The bounds are resolved in the template, which is too short for them, and the refusal keeps the preview.
     let err = s.execute("find.change", &p).unwrap_err();
     assert!(matches!(err, crate::EngineError::BadParams { .. }), "{err}");
-    assert!(std::sync::Arc::ptr_eq(&template, &s.doc().unwrap().doc));
-    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "<<x>>");
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "red red | red");
     assert_eq!(s.doc().unwrap().history.undo.len(), history);
-    assert!(s.doc().unwrap().preview_stash.is_none());
+    assert!(s.doc().unwrap().preview_stash.as_ref().is_some_and(|stash| std::sync::Arc::ptr_eq(stash, &template)));
     assert!(s.find_context.is_none());
     // Valid fresh bounds are allowed after restoration; no cached preview range
     // survives. A document query can see the preview, but Next sees the template.

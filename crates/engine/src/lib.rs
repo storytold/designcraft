@@ -959,6 +959,14 @@ fn fold_name(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
 }
 
+/// A data merge preview that a command ended, kept to show again if the command is refused.
+struct EndedPreview {
+    uid: u64,
+    record: Option<u32>,
+    filled: Arc<Document>,
+    template: Arc<Document>,
+}
+
 /// The longest text [`Session::resolve_destination`] reads, in characters.
 pub const MAX_DESTINATION_CHARS: usize = 256;
 
@@ -1449,11 +1457,25 @@ impl Session {
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
     pub fn stop_data_preview(&mut self) {
-        let Some(st) = self.active_mut() else { return };
-        st.preview_record = None;
-        let Some(stash) = st.preview_stash.take() else { return };
+        self.end_data_preview();
+    }
+    /// [`Session::stop_data_preview`], returning the preview it ended.
+    fn end_data_preview(&mut self) -> Option<EndedPreview> {
+        let st = self.active_mut()?;
+        let record = st.preview_record.take();
+        let template = st.preview_stash.take()?;
         st.doc.keep_ids_taken();
-        st.doc = stash;
+        let filled = std::mem::replace(&mut st.doc, template.clone());
+        st.bump_revision();
+        Some(EndedPreview { uid: st.uid, record, filled, template })
+    }
+    /// Show `ended` again, unless its document changed after it ended (#5114).
+    fn resume_data_preview(&mut self, ended: Option<EndedPreview>) {
+        let Some(EndedPreview { uid, record, filled, template }) = ended else { return };
+        let Some(st) = self.active_mut().filter(|st| st.uid == uid && Arc::ptr_eq(&st.doc, &template)) else { return };
+        st.doc = filled;
+        st.preview_stash = Some(template);
+        st.preview_record = record;
         st.bump_revision();
     }
     pub fn close_document(&mut self, i: usize) {
@@ -1604,9 +1626,8 @@ impl Session {
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
         // itself is the one command that fills the live document. The button preview runs on
         // session state beside the document, so it leaves a record preview showing.
-        if id != "data.preview" && !runs_beside_document(id) && (spec.undoable || spec.journal) {
-            self.stop_data_preview();
-        }
+        let ends_preview = id != "data.preview" && !runs_beside_document(id) && (spec.undoable || spec.journal);
+        let ended_preview = if ends_preview { self.end_data_preview() } else { None };
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
@@ -1630,6 +1651,7 @@ impl Session {
                 self.finish_pasteboards(spec, before.as_ref(), nested);
                 self.keep_guide_selection_valid(before.as_ref(), id);
                 self.record_undo_step(spec, before, before_pb, nested);
+                self.resume_data_preview(ended_preview);
                 return Err(e);
             }
         };
@@ -1686,6 +1708,7 @@ impl Session {
                 // The rejected edit reset the Find/Change domain; the restored document still has it.
                 self.find_context = find_before;
                 self.cache.clear();
+                self.resume_data_preview(ended_preview);
                 return Err(e);
             }
             self.finish_pasteboards(spec, before.as_ref(), nested);
