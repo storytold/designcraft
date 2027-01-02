@@ -77,9 +77,9 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
             let it = math_item(d, &latex, size, lid, (at.x0, at.y0));
+            d.replace_content(id, it.content)?;
             let target = d.item_mut(id).ok_or_else(|| bad("math.insert", "no such object"))?;
             target.path = it.path;
-            target.content = it.content;
             target.alt_text = latex.clone();
             Ok(json!({"id": id.0}))
         });

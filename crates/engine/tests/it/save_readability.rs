@@ -116,3 +116,118 @@ fn nested_group_recovery_is_readable_or_preserves_the_previous_recoverable_check
     assert!(!result["opened"].as_array().unwrap().is_empty(), "the surviving checkpoint must actually recover");
     assert_eq!(*recovered.doc().unwrap().doc, expected, "the recoverable document retains artwork and text");
 }
+
+/// The document's file opens without a repair: every story threads exactly the frames that show
+/// it, so the stories that come back are the ones that were saved.
+fn assert_reopens_as_saved(session: &Session, case: &str) {
+    let doc = &session.doc().unwrap().doc;
+    assert_eq!(doc.check(), Ok(()), "{case}");
+    let reopened = designcraft_format::load(&designcraft_format::save(doc).unwrap()).unwrap_or_else(|error| panic!("{case}: {error}"));
+    assert_eq!(reopened.stories, doc.stories, "{case}");
+}
+
+/// Replacing what a frame holds takes the text frames in it out of their stories' threads, as
+/// deleting them does: a story left threading a frame that is gone made a file that would not
+/// open ("no such item i220", #1686).
+#[test]
+fn replacing_the_contents_of_a_frame_leaves_no_story_threading_a_frame_that_is_gone() {
+    let png = base64_encode(&designcraft_render::Rendered { width: 4, height: 3, pixels: vec![200; 4 * 3 * 4] }.to_png());
+    let text = base64_encode(b"Placed text");
+    let holder_of_text = || {
+        let (mut session, card) = document_with_text();
+        let holder = session.execute("frame.create", &json!({"rect": [200, 0, 400, 200]})).unwrap()["id"].clone();
+        session.execute("selection.set", &json!({"ids": [card]})).unwrap();
+        session.execute("edit.copy", &json!({})).unwrap();
+        session.execute("edit.pasteInto", &json!({"id": holder})).unwrap();
+        (session, holder)
+    };
+    // Each command puts something else into the frame `id`.
+    let cases: [(&str, &dyn Fn(&Value) -> Value); 7] = [
+        ("edit.pasteInto", &|id| json!({"id": id})),
+        ("object.qrCode", &|_| json!({"content": "https://example.com"})),
+        ("file.place", &|id| json!({"base64": png, "name": "photo.png", "frame": id})),
+        ("file.place", &|id| json!({"base64": text, "name": "notes.txt", "frame": id})),
+        ("file.place", &|id| json!({"base64": text, "name": "clip.mp4", "frame": id})),
+        ("place.drop", &|id| json!({"frame": id})),
+        ("math.insert", &|id| json!({"latex": "x^2", "id": id})),
+    ];
+    for (command, params) in cases {
+        let (mut session, holder) = holder_of_text();
+        if command == "place.drop" {
+            session.execute("file.place", &json!({"base64": png, "name": "photo.png", "loadCursor": true, "append": true})).unwrap();
+        }
+        session.execute("selection.set", &json!({"ids": [holder]})).unwrap();
+        let params = params(&holder);
+        let case = format!("{command} {params}");
+        let stories = session.doc().unwrap().doc.stories.clone();
+
+        session.execute(command, &params).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_reopens_as_saved(&session, &case);
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.doc().unwrap().doc.stories, stories, "{case}: Undo brings the replaced text back");
+    }
+}
+
+/// Deleting the type from a path that is threaded to another frame takes only the path out of the
+/// thread. The story used to go with it, leaving a frame that showed a story the file did not have.
+#[test]
+fn deleting_type_from_a_threaded_path_keeps_the_text_in_the_other_frame() {
+    let mut session = Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    let path = session.execute("line.create", &json!({"a": [0, 0], "b": [200, 0]})).unwrap()["id"].clone();
+    session.execute("type.onPath", &json!({"id": path, "text": "Along the path and into the frame"})).unwrap();
+    let frame = session.execute("text.thread", &json!({"from": path, "rect": [0, 50, 200, 100]})).unwrap()["to"].clone();
+
+    session.execute("type.pathOptions", &json!({"id": path, "delete": true})).unwrap();
+
+    assert_reopens_as_saved(&session, "type.pathOptions delete");
+    let doc = &session.doc().unwrap().doc;
+    let shown = doc.item(ItemId(frame.as_u64().unwrap())).and_then(|item| item.text_frame()).and_then(|text| doc.story(text.story));
+    assert_eq!(shown.map(|story| story.text.as_str()), Some("Along the path and into the frame"));
+}
+
+/// An image or QR field put on a text frame replaces its text in the merged document's records. An
+/// image on the web counts as missing and leaves the frame empty; one in a file is placed in it.
+#[test]
+fn merging_a_picture_field_into_a_text_frame_makes_a_document_that_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("photo.png");
+    std::fs::write(&photo, designcraft_render::Rendered { width: 4, height: 3, pixels: vec![200; 4 * 3 * 4] }.to_png()).unwrap();
+    let photo = photo.display().to_string();
+    let web = "https://example.com/a";
+    for (role, cell, placed) in [("qr", web, false), ("image", web, false), ("image", photo.as_str(), true)] {
+        let case = format!("{role} {cell}");
+        // Quoted: the folder the photo is in may have a comma in its name.
+        let quoted = format!("\"{}\"", cell.replace('"', "\"\""));
+        let csv = base64_encode(format!("Web\n{quoted}\n{quoted}\n").as_bytes());
+        let (mut session, frame) = document_with_text();
+        session.execute("data.source.select", &json!({"bytes": csv, "name": "people.csv"})).unwrap();
+        session.execute("data.placeholder.add", &json!({"field": "Web", "role": role, "item": frame})).unwrap();
+        let records = session.execute("data.merge", &json!({})).unwrap()["records"].as_u64().unwrap();
+        assert_eq!(session.documents().len(), 2, "{case}: the merged document is a new one");
+        let items = session.doc().unwrap().doc.spreads.iter().flat_map(|spread| spread.items.iter());
+        let graphics = items.filter(|item| item.graphic().is_some()).count();
+        assert_eq!(graphics as u64, if placed { records } else { 0 }, "{case}: the frames that show an image");
+        assert_reopens_as_saved(&session, &case);
+    }
+}
+
+/// A text frame anchored in the text a merged picture replaces goes with that text, and its story
+/// goes with it. The merged document used to keep that story, threading the frame that was gone.
+#[test]
+fn merging_a_picture_over_text_that_holds_an_anchored_text_frame_makes_a_document_that_reopens() {
+    let csv = base64_encode(b"Web\nhttps://example.com/a\nhttps://example.com/b\n");
+    for role in ["qr", "image"] {
+        let (mut session, frame) = document_with_text();
+        let story = session.doc().unwrap().doc.item(ItemId(frame.as_u64().unwrap())).and_then(|item| item.text_frame()).unwrap().story;
+        let note = session
+            .execute("frame.create", &json!({"rect": [0, 200, 40, 220], "content": "text", "text": "Anchored", "caret": false}))
+            .unwrap()["id"]
+            .clone();
+        session.execute("anchored.insert", &json!({"ids": [note], "story": story.0, "pos": 4})).unwrap();
+        session.execute("data.source.select", &json!({"bytes": csv, "name": "people.csv"})).unwrap();
+        session.execute("data.placeholder.add", &json!({"field": "Web", "role": role, "item": frame})).unwrap();
+        assert_eq!(session.execute("data.merge", &json!({})).unwrap()["records"], 2, "{role}");
+        assert_reopens_as_saved(&session, role);
+    }
+}

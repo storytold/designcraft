@@ -568,6 +568,50 @@ impl Document {
         live
     }
 
+    /// The stories shown by the text frames on spreads and parents, and by those anchored in stories.
+    fn shown_stories(&self) -> HashSet<StoryId> {
+        let mut shown = HashSet::new();
+        for sp in self.spreads.iter().chain(&self.parents) {
+            for it in &sp.items {
+                it.walk(&mut |i| shown.extend(i.text_frame().map(|t| t.story)));
+            }
+        }
+        for st in self.stories.values() {
+            items(st, 0, &mut |i| shown.extend(i.text_frame().map(|t| t.story)));
+        }
+        shown
+    }
+
+    /// Take the text frames anchored in `gone`, stories just removed from the document, out of
+    /// their stories' threads. A story whose last frame went goes too (unless a frame still shows
+    /// it), and so on into the frames anchored in that. A frame that is still in the document (its
+    /// text was copied elsewhere before the story went) keeps its place in the thread.
+    pub(crate) fn leave_anchored_threads(&mut self, mut gone: Vec<Arc<Story>>) {
+        // A round that takes no story out of the document is the last, so there are never more
+        // rounds than stories.
+        while !gone.is_empty() {
+            let mut frames = Vec::new();
+            for st in gone.drain(..) {
+                items(&st, 0, &mut |i| frames.extend(i.text_frame().map(|t| (i.id, t.story))));
+            }
+            if frames.is_empty() {
+                return;
+            }
+            let (live, shown) = (self.live_items(), self.shown_stories());
+            for (fid, sid) in frames {
+                if live.contains(&fid) {
+                    continue;
+                }
+                let Some(st) = self.stories.get_mut(&sid) else { continue };
+                let st = Arc::make_mut(st);
+                st.frames.retain(|f| *f != fid);
+                if st.frames.is_empty() && !shown.contains(&sid) {
+                    gone.extend(self.stories.remove(&sid));
+                }
+            }
+        }
+    }
+
     /// Keep anchored items valid ([`Document::check`]) after edits that copy or delete text and
     /// frames: an anchored item whose id is taken (text copied in the document) gets a fresh one;
     /// threads lose frames that are gone, and a story whose last frame went goes too (unless a
@@ -618,15 +662,7 @@ impl Document {
             if dangling.is_empty() {
                 break;
             }
-            let mut shown = HashSet::new();
-            for sp in self.spreads.iter().chain(&self.parents) {
-                for it in &sp.items {
-                    it.walk(&mut |i| shown.extend(i.text_frame().map(|t| t.story)));
-                }
-            }
-            for st in self.stories.values() {
-                items(st, 0, &mut |i| shown.extend(i.text_frame().map(|t| t.story)));
-            }
+            let shown = self.shown_stories();
             for sid in dangling {
                 let Some(st) = self.stories.get_mut(&sid) else { continue };
                 let st = Arc::make_mut(st);
@@ -1140,6 +1176,51 @@ mod tests {
         d.stories.insert(sid, Arc::new(Story::new(sid)));
         assert_eq!(d.fix_anchored_text_frames(), 0);
         assert!(d.story(sid).is_some());
+    }
+
+    /// Giving the frame a text is in other contents takes the text frames anchored in that text out
+    /// of their threads, however deep, as the repair does once the frame is deleted. A story that
+    /// runs on into another frame stays with that frame.
+    #[test]
+    fn a_text_frame_given_other_contents_leaves_no_anchored_frame_to_repair() {
+        let (mut d, host) = doc();
+        let (inner, _) = anchor(&mut d, host, "Inner ");
+        let (deeper, _) = anchor(&mut d, inner, "Deeper");
+        let (shared, _) = anchor(&mut d, inner, "Runs on");
+        let lid = d.default_layer();
+        let (page, own) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 36.0, 600.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        d.stories.remove(&own);
+        d.item_mut(page).and_then(Item::text_frame_mut).unwrap().story = shared;
+        d.story_mut(shared).unwrap().frames.push(page);
+        d.check().unwrap();
+        let frame = d.story(host).unwrap().frames[0];
+
+        let mut repaired = d.clone();
+        repaired.remove_item(frame).unwrap();
+        assert!(repaired.fix_anchored_text_frames() > 0);
+        d.replace_content(frame, crate::Content::Unassigned).unwrap();
+        d.check().unwrap();
+        assert_eq!(d.stories, repaired.stories);
+        assert_eq!(d.fix_anchored_text_frames(), 0, "nothing is left to repair");
+        assert!(d.story(inner).is_none() && d.story(deeper).is_none());
+        assert_eq!(d.story(shared).unwrap().frames, vec![page]);
+    }
+
+    /// Text copied out of a frame that is then given other contents has the original's anchored
+    /// frames, under the same ids: they stay in their stories' threads for the copy.
+    #[test]
+    fn text_copied_before_its_frame_is_given_other_contents_keeps_its_anchored_text() {
+        let (mut d, host) = doc();
+        anchor(&mut d, host, "Inner");
+        let before = shown(&d);
+        let copy = d.story(host).unwrap().extract(0..d.story(host).unwrap().len());
+        let lid = d.default_layer();
+        let (_, target) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 36.0, 600.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        d.story_mut(target).unwrap().insert_story(0, &copy);
+        let frame = d.story(host).unwrap().frames[0];
+        d.replace_content(frame, crate::Content::Unassigned).unwrap();
+        d.check().unwrap();
+        assert_eq!(shown(&d), before);
     }
 
     #[test]
