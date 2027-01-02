@@ -738,6 +738,8 @@ mod tests {
             page_numbers: true,
             title_style: None,
             create_bookmarks: false,
+            entry_pages: vec![],
+            entry_text: None,
         });
         let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index, cell: None }), ..Default::default() };
         assert_eq!(d.toc_at(&sel(host, 0)), Some(0));

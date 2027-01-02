@@ -259,6 +259,22 @@ mod framework {
         ui.data_mut(|d| d.insert_temp(draft, url));
     }
 
+    /// The steps a nested bookmark is indented at most: a table of contents makes nine levels, and a deeper row of a
+    /// file made elsewhere must keep room for its name.
+    const MAX_BOOKMARK_INDENT: u8 = 8;
+
+    /// The bookmarks of `bookmark.list` with those under them, in outline order: the index path of each and its value.
+    fn outline_order(marks: &[Value]) -> Vec<(Vec<usize>, &Value)> {
+        let mut out = Vec::new();
+        let mut open: Vec<(Vec<usize>, &Value)> = marks.iter().enumerate().rev().map(|(i, mark)| (vec![i], mark)).collect();
+        while let Some((path, mark)) = open.pop() {
+            let children = mark["children"].as_array().map_or(&[][..], Vec::as_slice);
+            open.extend(children.iter().enumerate().rev().map(|(i, child)| ([path.as_slice(), &[i]].concat(), child)));
+            out.push((path, mark));
+        }
+        out
+    }
+
     pub(super) fn bookmarks(app: &mut DesignApp, ui: &mut egui::Ui) {
         let lang = app.ui.language.clone();
         let marks = list(app, "bookmark.list");
@@ -269,12 +285,23 @@ mod framework {
             if marks.is_empty() {
                 empty(ui, tr(&lang, "No bookmarks. They become the PDF outline."));
             }
-            for (i, mark) in marks.iter().enumerate() {
+            for (path, mark) in outline_order(&marks) {
                 let page = mark["page"].as_u64().unwrap_or(0) as usize;
                 let name = mark["name"].as_str();
+                let tip = format!("{} {}", tr(&lang, "Page"), app.session.page_label(page));
+                let &[i] = path.as_slice() else {
+                    // `bookmark.delete` takes top-level bookmarks only, so one under another has no Delete.
+                    let depth = u8::try_from(path.len().saturating_sub(1)).map_or(MAX_BOOKMARK_INDENT, |d| d.min(MAX_BOOKMARK_INDENT));
+                    let row = Row::new().id_salt(("nested_bookmark", &path, name, page)).fill_width();
+                    row.indent(depth).show(ui, |ui, _| {
+                        if name_button(ui, "bookmark_name", name.unwrap_or("").to_owned(), tip.clone()) {
+                            go = Some(page);
+                        }
+                    });
+                    continue;
+                };
                 Row::new().id_salt(("bookmark", i, name, page)).fill_width().show(ui, |ui, _| {
-                    let tip = format!("{} {}", tr(&lang, "Page"), app.session.page_label(page));
-                    if name_button(ui, "bookmark_name", name.unwrap_or("").to_owned(), tip) {
+                    if name_button(ui, "bookmark_name", name.unwrap_or("").to_owned(), tip.clone()) {
                         go = Some(page);
                     }
                     // Bookmarks are deleted by their displayed index; the name and page bind a held press to the
@@ -1535,6 +1562,34 @@ mod ui223_interactive_actions_tests {
         no_idle_replay(&mut h);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(h.state().session.active().unwrap().doc.bookmarks[1].page, 2);
+    }
+
+    /// The bookmarks under other bookmarks are listed too, each in from its parent, and go to their
+    /// pages; only the top-level ones are deleted by the panel (#5065).
+    #[test]
+    fn nested_bookmarks_are_listed_under_their_parents_and_go_to_their_pages() {
+        let mut app = app();
+        let mark = |name: &str, page, children| designcraft_doc::Bookmark { name: name.into(), page, children, generated_by_toc: true };
+        let tree = mark("Chapter", 0, vec![mark("Section", 1, vec![mark("Detail", 2, vec![])]), mark("Second section", 1, vec![])]);
+        let doc = &mut app.session.active_mut().unwrap().doc;
+        Arc::make_mut(doc).bookmarks = vec![tree, mark("Appendix", 2, vec![])];
+        let mut h = harness(app, bookmarks);
+        let rows = ["Chapter", "Section", "Detail", "Second section", "Appendix"].map(|name| h.get_by_label(name).rect());
+        assert!(rows.windows(2).all(|w| w[0].bottom() <= w[1].top()), "in outline order: {rows:?}");
+        let [chapter, section, detail, second, appendix] = rows.map(|r| r.left());
+        assert!(chapter < section && section < detail, "a child is in from its parent: {rows:?}");
+        assert_eq!((second, appendix), (section, chapter), "bookmarks of one level line up");
+        assert_eq!(h.get_all_by_label("Delete").count(), 2, "one for each top-level bookmark");
+        let steps = undo(h.state());
+        for (name, page) in [("Detail", 2), ("Section", 1)] {
+            click(&mut h, name);
+            assert_eq!(crate::canvas::current_page(h.state()), Some(page), "{name}");
+        }
+        assert_eq!(undo(h.state()), steps, "navigation is not an edit");
+        // The index a Delete gives counts top-level bookmarks, not rows.
+        let rect = h.get_all_by_label("Delete").nth(1).unwrap().rect();
+        click_rect(&mut h, rect);
+        last(h.state(), "bookmark.delete", json!({"index": 1}));
     }
 
     #[test]

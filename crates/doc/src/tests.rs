@@ -1120,3 +1120,40 @@ fn tagged_objects_in_moved_groups_are_ordered_by_their_place_on_the_page() {
     d.item_mut(outer).unwrap().xf = Affine::translate((right - left, -60.0));
     assert_eq!(d.tagged_items(), [alone, member], "the member is on the next page");
 }
+
+/// Files hold this hash ([`Toc::entry_text`]), so its value is part of the saved format: a changed
+/// one would make every saved table of contents look edited.
+#[test]
+fn fnv1a_64_has_its_published_value() {
+    assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
+}
+
+/// The fingerprint of a table of contents follows the text of its entries: not its title, and not
+/// how any of it is formatted.
+#[test]
+fn a_toc_fingerprint_covers_the_entries_text_only() {
+    let mut d = doc();
+    let lid = d.default_layer();
+    let text = "Contents\nAlpha\t2\nBeta\t3";
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 100.0, 100.0), lid, text, ParaFormat::default()).unwrap();
+    let toc: Toc = serde_json::from_value(serde_json::json!({"story": sid.0, "title": "Contents", "entries": []})).unwrap();
+    let untitled = Toc { title: String::new(), ..toc.clone() };
+    let story = d.story(sid).unwrap().clone();
+    let with_text = |text: &str| {
+        let mut st = story.clone();
+        st.replace(0..st.len(), text);
+        st
+    };
+    let written = toc.entries_fingerprint(&story);
+    assert_ne!(toc.entries_fingerprint(&with_text("Contents\nBeta\t3\nAlpha\t2")), written, "lines swapped");
+    assert_ne!(toc.entries_fingerprint(&with_text("Contents\nAlpha\t2\nBeta\t4")), written, "a page number retyped");
+    assert_eq!(toc.entries_fingerprint(&with_text("Inside\nAlpha\t2\nBeta\t3")), written, "the title retyped");
+    assert_eq!(untitled.entries_fingerprint(&with_text("Alpha\t2\nBeta\t3")), written, "the same entries without a title");
+    assert_ne!(untitled.entries_fingerprint(&story), written, "without a title the first line is an entry");
+
+    let mut formatted = story.clone();
+    formatted.format_chars(9..14, |f| f.style = "Strong".into());
+    formatted.format_paras(9..9, |f| f.style = "Entry".into());
+    assert!(formatted.chars != story.chars && formatted.paras != story.paras);
+    assert_eq!(toc.entries_fingerprint(&formatted), written, "formatted");
+}

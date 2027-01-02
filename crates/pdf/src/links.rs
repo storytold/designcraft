@@ -2,7 +2,7 @@
 //! bookmark outline.
 
 use craft_pdf::write::backend as krilla;
-use designcraft_doc::{Bookmark, Document, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef};
+use designcraft_doc::{Bookmark, Document, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef, Story, Toc};
 use designcraft_geom::{Affine, Rect};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
@@ -236,6 +236,55 @@ mod visual_link_tests {
     }
 }
 
+/// The parts of a hyperlink source that show on the sheet, in its coordinates.
+fn sheet_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, sh: &Sheet) -> Vec<krilla::geom::Rect> {
+    let shown = source_rects(doc, cache, src, sh.spread).into_iter().map(|r| r.intersect(sh.shown()));
+    shown
+        .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+        .filter_map(|r| {
+            krilla::geom::Rect::from_ltrb(
+                (r.x0 - sh.media.x0) as f32,
+                (r.y0 - sh.media.y0) as f32,
+                (r.x1 - sh.media.x0) as f32,
+                (r.y1 - sh.media.y0) as f32,
+            )
+        })
+        .collect()
+}
+
+/// The tables of contents whose entries have pages to link to, with their stories.
+fn linkable_tocs(doc: &Document) -> impl Iterator<Item = (&Toc, &Story)> {
+    doc.tocs.iter().filter(|t| !t.entry_pages.is_empty()).filter_map(|t| Some((t, doc.story(t.story)?)))
+}
+
+/// The entries of a table of contents: the index and text range of each one's paragraph, and the
+/// page it points at. `None` when the text under the title was edited since the last update, as
+/// pairing its lines could link one to another entry's page: it is not the text the update wrote,
+/// or no longer has one paragraph for each entry. Only the paragraphs are counted for a table from
+/// a file saved before the text's fingerprint was stored.
+fn toc_entries(toc: &Toc, story: &Story) -> Option<Vec<(usize, std::ops::Range<usize>, usize)>> {
+    if toc.entry_text.is_some_and(|written| written != toc.entries_fingerprint(story)) {
+        return None;
+    }
+    let title = usize::from(!toc.title.is_empty());
+    let paras = story.para_ranges();
+    (paras.len() == title + toc.entry_pages.len())
+        .then(|| paras.into_iter().enumerate().skip(title).zip(&toc.entry_pages).map(|((i, r), page)| (i, r, *page)).collect())
+}
+
+/// All the text of a story, as a hyperlink source.
+fn whole_story(story: &Story) -> HyperlinkSource {
+    HyperlinkSource::Text { story: story.id, start: 0, end: story.len() }
+}
+
+/// Whether the sheets show a table of contents that gets no links because it was edited since its
+/// last update ([`toc_entries`]).
+pub(crate) fn toc_out_of_step(doc: &Document, cache: &designcraft_compose::Cache, sheets: &[Sheet]) -> bool {
+    linkable_tocs(doc)
+        .filter(|(toc, story)| toc_entries(toc, story).is_none())
+        .any(|(_, story)| sheets.iter().any(|sh| !sheet_rects(doc, cache, &whole_story(story), sh).is_empty()))
+}
+
 /// Link annotations for the sheet at `idx`; those on text come apart, with their paragraph.
 /// `buttons_as_fields`: buttons are written as fields with their actions, so they get no link.
 pub(crate) fn annotations(
@@ -316,21 +365,30 @@ pub(crate) fn annotations(
             for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
                 let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
-                for r in source_rects(doc, cache, &src, sh.spread) {
-                    let r = r.intersect(sh.shown());
-                    let rect = krilla::geom::Rect::from_ltrb(
-                        (r.x0 - sh.media.x0) as f32,
-                        (r.y0 - sh.media.y0) as f32,
-                        (r.x1 - sh.media.x0) as f32,
-                        (r.y1 - sh.media.y0) as f32,
-                    );
-                    let Some(rect) = rect.filter(|_| r.width() > 0.0 && r.height() > 0.0) else { continue };
+                for rect in sheet_rects(doc, cache, &src, sh) {
                     let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
                     tagged.push((
                         Annotation::new_link(LinkAnnotation::new(rect, target), Some(format!("Cross-reference: {}", x.format))),
                         (st.id, st.para_at(pos)),
                     ));
                 }
+            }
+        }
+    }
+    // Entries of a table of contents link to the pages their headings were on at its last update.
+    for (toc, story) in linkable_tocs(doc) {
+        let Some(entries) = toc_entries(toc, story) else { continue };
+        // Most sheets show none of the table: don't look for each entry there.
+        if sheet_rects(doc, cache, &whole_story(story), sh).is_empty() {
+            continue;
+        }
+        for (para, range, page) in entries {
+            let Some(i) = sheet_of_page(doc, sheets, page) else { continue };
+            let alt = story.slice(range.clone()).to_string();
+            let src = HyperlinkSource::Text { story: story.id, start: range.start, end: range.end };
+            for rect in sheet_rects(doc, cache, &src, sh) {
+                let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
+                tagged.push((Annotation::new_link(LinkAnnotation::new(rect, target), Some(alt.clone())), (story.id, para)));
             }
         }
     }

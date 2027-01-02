@@ -446,7 +446,9 @@ fn ensure_styles(d: &mut Document, levels: u8, width: f64) {
 }
 
 /// Rewrite the TOC story; returns the number of entries. `found` is the Book's headings of an
-/// Entire Book table, in Book order; `None` collects those of `d`.
+/// Entire Book table, in Book order; `None` collects those of `d`. The table in `Document::tocs`
+/// with this story takes the pages its entries point at (`Toc::entry_pages`) and the
+/// fingerprint of their text (`Toc::entry_text`).
 pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<usize> {
     if toc.scope == TocScope::EntireBook && toc.create_bookmarks {
         return Err(bad("toc.update", NO_BOOK_BOOKMARKS));
@@ -468,6 +470,7 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
     let mut styles = Vec::new();
     // Character styles of page numbers and separators: (byte range, style).
     let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut entry_pages = Vec::new();
     if !toc.title.is_empty() {
         text.push_str(&toc.title);
         styles.push(toc.title_style.clone().unwrap_or_else(|| "TOC Title".into()));
@@ -500,6 +503,10 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
             _ => text.push_str(&f.text),
         }
         styles.push(e.entry_style.clone().unwrap_or_else(|| format!("TOC Level {}", f.level.max(1))));
+        // The entries of an Entire Book table are on pages of other documents.
+        if toc.scope == TocScope::CurrentDocument {
+            entry_pages.push(f.key.0);
+        }
     }
     {
         let st = d.story_mut(toc.story).ok_or(designcraft_doc::DocError::NoStory(toc.story))?;
@@ -518,6 +525,12 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
         }
     }
     d.prune_story_text_ranges(toc.story);
+    // Of the story as it is now, which is what the export compares it with.
+    let entry_text = d.story(toc.story).filter(|_| !entry_pages.is_empty()).map(|st| toc.entries_fingerprint(st));
+    if let Some(t) = d.tocs.iter_mut().find(|t| t.story == toc.story) {
+        t.entry_pages = entry_pages;
+        t.entry_text = entry_text;
+    }
     Ok(found.len())
 }
 
@@ -802,12 +815,15 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
             page_numbers: settings.page_numbers,
             title_style: settings.title_style.clone(),
             create_bookmarks,
+            entry_pages: Vec::new(),
+            entry_text: None,
         };
-        let n = if configure_only { 0 } else { fill(d, &toc, width, found)? };
+        // In the document first: `fill` records there where the entries point.
         match target {
-            Some(i) => d.tocs[i] = toc,
-            None => d.tocs.push(toc),
+            Some(i) => d.tocs[i] = toc.clone(),
+            None => d.tocs.push(toc.clone()),
         }
+        let n = if configure_only { 0 } else { fill(d, &toc, width, found)? };
         one_book_toc(d, "toc.generate")?;
         refresh_bookmarks(d);
         Ok(json!({"story": story.0, "entries": n}))
@@ -1135,6 +1151,7 @@ mod tests {
         let stored = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
         let back: Document = serde_json::from_value(stored).unwrap();
         assert!(back.tocs[0].create_bookmarks);
+        assert_eq!(back.tocs[0].entry_pages, [0, 0, 0], "where the three entries point");
         assert_eq!(back.bookmarks, refreshed);
         let old: designcraft_doc::Bookmark = serde_json::from_value(json!({"name": "Old", "page": 0})).unwrap();
         assert!(!old.generated_by_toc);

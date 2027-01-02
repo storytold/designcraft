@@ -575,6 +575,9 @@ fn export_with_form_fields(
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
     }
+    if crate::links::toc_out_of_step(doc, cache, &sheets) {
+        ex.warn("a table of contents was edited after its last update, so its entries are not linked; update it to link them");
+    }
     // The redo after the fields couldn't be added writes buttons as links.
     let interactive = buttons_interactive(opts) && hide_field_text;
     if interactive {

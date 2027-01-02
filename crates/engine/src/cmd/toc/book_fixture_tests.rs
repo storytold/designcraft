@@ -28,6 +28,8 @@ pub(crate) fn toc_document(width: f64, height: f64, primary: bool, separator: &s
         page_numbers: true,
         title_style: None,
         create_bookmarks: false,
+        entry_pages: vec![],
+        entry_text: None,
     }];
     if !primary {
         d.settings.primary_story = None;
