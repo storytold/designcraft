@@ -72,7 +72,7 @@ pub use pipeline::{
     shown_parent_items,
 };
 pub use raster_pdf::{Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Stamp};
-pub use walk::drawn_graphics;
+pub use walk::{drawn_anchors, drawn_graphics};
 #[cfg(test)]
 impl std::hash::Hasher for ConstantImageHasher {
     fn finish(&self) -> u64 {

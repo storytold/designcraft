@@ -1,9 +1,13 @@
 use std::time::{Duration, Instant};
 
-use super::{DEPTH_WARNING, FontScan, LIMIT_WARNING, unembedded_fonts};
+use super::{DEPTH_WARNING, FontScan, LIMIT_WARNING};
 use crate::check_pdfx4;
 use crate::pdfx::tests::{place, tiny_pdf_with, x4};
 use designcraft_doc::{Document, build::NewDocument};
+
+fn unembedded_fonts(bytes: &[u8]) -> Vec<String> {
+    super::unembedded_fonts(&craft_pdf::syntax::Pdf::new(bytes.to_vec()).unwrap())
+}
 
 fn stream(entries: &str, content: &str) -> String {
     format!("<<{entries}/Length {}>>\nstream\n{content}\nendstream", content.len())

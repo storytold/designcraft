@@ -188,6 +188,10 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             let pr = sp.pages.first().map(|pg| pg.margin_rect()).unwrap_or(Rect::new(36.0, 36.0, 300.0, 300.0));
             let (x, y) = (px.unwrap_or(pr.x0), py.unwrap_or(pr.y0));
             let id = ItemId(d.alloc());
+            // PDF page dimensions come from the reader as f32. Use the same precision
+            // for an explicit width before dividing, or a decimal page placed at its
+            // own width can scale by 0.99999994 and shift plate edges at print resolution.
+            let w = if is_pdf && want_w.is_some() && (w as f32).is_normal() { f64::from(w as f32) } else { w };
             let k = w / nw;
             let r = crate::cmd::finite_rect("file.place", Rect::new(x, y, x + bw * k, y + bh * k))?;
             let xf = Affine::translate((x, y)) * Affine::scale(k);
@@ -1648,6 +1652,28 @@ mod pdf_crop_tests {
         let e = s.execute("place.load", &json!({"files": [{"base64": protect("secret"), "name": "c.pdf"}]})).unwrap_err().to_string();
         assert!(e.contains("password"), "{e}");
         assert!(s.execute("file.place", &json!({"base64": protect(""), "name": "b.pdf"})).is_ok(), "an owner password alone doesn't stop placing");
+    }
+
+    #[test]
+    fn decimal_pdf_width_keeps_a_one_to_one_placement() {
+        let mut s = Session::new();
+        let width = 1190.55;
+        s.execute("file.new", &json!({"width":width,"height":841.89,"margins":0})).unwrap();
+        let pdf = s.execute("file.exportPdf", &json!({})).unwrap();
+        for factor in [1.0, 0.5] {
+            let placed = s
+                .execute(
+                    "file.place",
+                    &json!({
+                        "base64":pdf["base64"], "name":"decimal.pdf", "width":width * factor, "x":0, "y":0, "pdfCrop":"media"
+                    }),
+                )
+                .unwrap();
+            let id = designcraft_doc::ItemId(placed["id"].as_u64().unwrap());
+            let item = s.doc().unwrap().doc.item(id).unwrap();
+            let graphic = item.graphic().unwrap();
+            assert_eq!(graphic.xf.as_coeffs()[0] as f32, factor as f32, "the PDF transform changed scale");
+        }
     }
 
     #[test]

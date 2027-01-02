@@ -539,7 +539,7 @@ fn a_switched_off_level_effect_keeps_the_native_shadow() {
     let d = &s.doc().unwrap().doc;
     let it = d.item(designcraft_doc::ItemId(f)).unwrap();
     assert!(!it.levels.is_default() && !it.levels.any(), "the fill level keeps the glow's settings, switched off");
-    assert!(super::flatten::shadow_masks(d, &s.cache, 72.0).contains_key(&it.id), "the PDF draws the shadow itself");
+    assert!(super::flatten::shadow_masks(d, &s.cache, 72.0).0.contains_key(&it.id), "the PDF draws the shadow itself");
 }
 
 /// The renderer moves and blurs a shadow in spread space, so a shadowed object scaled down inside
@@ -1196,4 +1196,69 @@ fn exports_keep_the_label_of_an_all_hidden_list_paragraph() {
     let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
     let epub = read(&mut z, "OEBPS/content.xhtml");
     assert!(epub.matches("<li ").count() == 3 && !epub.contains("Geheim"), "{epub}");
+}
+
+#[test]
+fn print_shadow_keeps_the_spot_object_and_black_shadow_in_their_inks() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 180, "height": 140, "margins": 0})).unwrap();
+    s.execute("swatch.create", &json!({"name": "Gold", "color": {"c": 0, "m": 30, "y": 90, "k": 10}, "spot": true})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [20, 20, 80, 80]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "Gold"})).unwrap();
+    s.execute("object.attributes", &json!({"ids": [f], "overprintFill": true})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 14, "size": 4})).unwrap();
+
+    for mut options in [json!({"standard": "x4"}), json!({"output": {"conversion": "preserveNumbers"}})] {
+        options["compression"] = json!({"compressText": false});
+        let r = s.execute("file.exportPdf", &options).unwrap();
+        let pdf = super::super::file::base64_decode(r["base64"].as_str().unwrap());
+        let spaces = image_spaces(&pdf);
+        assert_eq!(spaces, ["DeviceGray"], "only the shadow coverage should be an image, {options}");
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("0 0 0 1 k"), "the mask should paint pure black, {options}");
+        assert!(text.contains("/Separation") && text.contains("/Gold") && text.contains("/op true"), "{options}");
+        assert!(!r["warnings"].to_string().contains("RGB"), "{}", r["warnings"]);
+    }
+
+    let flattened = s.execute("file.exportPdf", &json!({"standard": "x4", "flatten": "low"})).unwrap();
+    assert!(flattened["warnings"].to_string().contains("RGB"), "{}", flattened["warnings"]);
+    s.execute("object.effects", &json!({"ids": [f], "effects": {"innerGlow": {"on": true, "size": 5}}})).unwrap();
+    let glow = s.execute("file.exportPdf", &json!({"standard": "x4"})).unwrap();
+    assert!(glow["warnings"].to_string().contains("RGB"), "{}", glow["warnings"]);
+}
+
+#[test]
+fn shadowed_text_keeps_an_anchored_glow_and_plain_anchors_keep_live_text() {
+    for (glow, threaded) in [(false, false), (true, false), (true, true)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 240, "height": 160, "margins": 0})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [20, 20, 200, 120], "content": "text", "text": "Label"})).unwrap();
+        s.execute("object.dropShadow", &json!({"ids": [host["id"]], "on": true, "size": 4, "distance": 8})).unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [0, 0, 40, 40]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [rect], "swatch": "[Black]"})).unwrap();
+        s.execute("object.effects", &json!({"ids": [rect], "effects": {"innerGlow": {"on": glow, "size": 8}}})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [rect], "story": host["story"], "pos": 0})).unwrap();
+
+        if threaded {
+            let next = s.execute("frame.create", &json!({"rect": [20, 125, 200, 155], "content": "text", "text": ""})).unwrap();
+            s.execute("text.thread", &json!({"from": host["id"], "to": next["id"]})).unwrap();
+        }
+        let r = s.execute("file.exportPdf", &json!({"standard": "x4", "output": {"conversion": "preserveNumbers"}})).unwrap();
+        let pdf = super::super::file::base64_decode(r["base64"].as_str().unwrap());
+        let spaces = image_spaces(&pdf);
+        let rasterized = glow && !threaded;
+        assert_eq!(r["warnings"].to_string().contains("anchored effects"), threaded, "{}", r["warnings"]);
+        assert_eq!(spaces.iter().any(|cs| cs == "DeviceCMYK"), rasterized, "{spaces:?}");
+        assert_eq!(r["warnings"].to_string().contains("RGB"), rasterized, "{}", r["warnings"]);
+        if rasterized {
+            // The white inner glow must actually lighten the inside edge of the
+            // anchored square. A warning and a replacement image alone cannot show that.
+            let page = designcraft_render::render_pdf_page_checked(&pdf, 0, 480).unwrap();
+            let row = 80 * usize::from(page.width());
+            assert!(page.data()[row + 43].r > page.data()[row + 80].r, "the glow should lighten the edge");
+        } else {
+            assert!(String::from_utf8_lossy(&pdf).contains("/FontFile"), "the text should stay live");
+            assert_eq!(spaces, ["DeviceGray"]);
+        }
+    }
 }

@@ -1294,6 +1294,33 @@ fn round_trips_small_document() {
 }
 
 #[test]
+fn a_named_tint_has_an_opaque_id_and_keeps_its_fill_references() {
+    let mut doc = small_doc();
+    let name = "[Bränd] 30% & ink";
+    doc.swatches.iter_mut().find(|s| s.name == "Brand 30").unwrap().name = name.into();
+    let oval = doc.spreads[1].items.iter().find(|i| i.shape == Shape::Oval).unwrap().id;
+    doc.item_mut(oval).unwrap().fill = Fill::swatch(name);
+    let story = *doc.stories.keys().next().unwrap();
+    doc.story_mut(story).unwrap().format_chars(0..3, |f| f.over.fill = Some(name.into()));
+
+    let bytes = export_idml(&doc);
+    let graphic = xml::parse(zip_text(&bytes, "Resources/Graphic.xml").as_bytes()).unwrap();
+    let tint = graphic.find_all("Tint").find(|e| e.get("Name") == Some(name)).unwrap();
+    let id = tint.get("Self").unwrap();
+    let suffix = id.strip_prefix("Tint/").unwrap();
+    assert!(!suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric()), "{id}");
+    for prefix in ["Spreads/", "Stories/"] {
+        assert!(zip_text(&bytes, prefix).contains(&format!("FillColor=\"{id}\"")), "missing reference in {prefix}");
+    }
+
+    let back = import_idml(&bytes).unwrap();
+    assert!(matches!(&back.swatch(name).unwrap().value, SwatchValue::Tint { base, tint } if base == "Brand" && *tint == 0.3));
+    assert_eq!(back.spreads[1].items.iter().find(|i| i.shape == Shape::Oval).unwrap().fill.swatch, name);
+    let story = back.stories.values().next().unwrap();
+    assert_eq!(story.runs().next().unwrap().1.over.fill.as_deref(), Some(name));
+}
+
+#[test]
 fn page_colour_labels_round_trip_and_an_own_none_becomes_the_parents() {
     use designcraft_doc::PageLabel;
     let mut d = small_doc();

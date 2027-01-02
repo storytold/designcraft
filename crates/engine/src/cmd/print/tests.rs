@@ -232,8 +232,8 @@ fn grayscale_spools_neutral_art_and_keeps_the_driver_hint() {
     }
 }
 
-/// File › Print spools the PDF that File › Export PDF writes with the same settings: soft
-/// effects as images, CMYK print color, the same warnings.
+/// File › Print spools the PDF that File › Export PDF writes with the same settings,
+/// including a native shadow and a glow that still needs an image and a warning.
 #[test]
 fn print_spools_what_export_pdf_writes() {
     let mut s = Session::new();
@@ -241,6 +241,9 @@ fn print_spools_what_export_pdf_writes() {
     let id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].clone();
     s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
     s.execute("object.dropShadow", &json!({"ids": [id], "on": true, "distance": 8, "size": 6})).unwrap();
+    let glow = s.execute("frame.create", &json!({"rect": [240, 72, 320, 152]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"ids": [glow], "swatch": "[Black]"})).unwrap();
+    s.execute("object.effects", &json!({"ids": [glow], "effects": {"innerGlow": {"on": true, "size": 5}}})).unwrap();
     let params = json!({"standard": "x4", "created": 1_700_000_000});
     let exported = s.execute("file.exportPdf", &params).unwrap();
     let mut printed = Vec::new();
@@ -250,7 +253,8 @@ fn print_spools_what_export_pdf_writes() {
     })
     .unwrap();
     assert_eq!(r["warnings"], exported["warnings"]);
-    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("soft effects")), "{r}");
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("1 object(s) with soft effects")), "{r}");
+    assert!(r["warnings"].to_string().contains("RGB"), "{r}");
     let exported = crate::cmd::file::base64_decode(exported["base64"].as_str().unwrap());
     assert!(printed == exported, "File › Print spools Export PDF's bytes");
 }

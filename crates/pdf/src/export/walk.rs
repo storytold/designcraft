@@ -599,17 +599,17 @@ impl Exporter<'_> {
     /// Draw a cached coverage mask or the offset item silhouette as the drop shadow.
     fn draw_drop_shadow(&mut self, s: &mut Surface, it: &Item, parent: Affine, xf: Affine, path: Option<&Path>) {
         let ds = &it.effects.drop_shadow;
-        if ds.on
-            && let Some(mask) = self.opts.shadows.get(&it.id)
-            && let Some(c) = self.swatch_color(&ds.color, 1.0)
-        {
+        if !ds.on {
+            return;
+        }
+        let Some(c) = self.swatch_color(&ds.color, 1.0) else { return };
+        // Apply the effect's blend to the shadow alone, including the vector fallback.
+        s.push_blend_mode(blend(ds.mode));
+        if let Some(mask) = self.opts.shadows.get(&it.id) {
             s.push_transform(&tf(parent));
             draw_coverage(s, mask, c);
             s.pop();
-        } else if ds.on
-            && let Some(p) = path
-            && let Some(c) = self.swatch_color(&ds.color, 1.0)
-        {
+        } else if let Some(p) = path {
             let a = self.doc.light_angle(ds.angle, ds.global_light).to_radians();
             let off = Vec2::new(-a.cos() * ds.distance, a.sin() * ds.distance);
             s.push_transform(&tf(Affine::translate(off) * xf));
@@ -619,6 +619,7 @@ impl Exporter<'_> {
             s.set_fill(None);
             s.pop();
         }
+        s.pop();
     }
 
     /// The item's content; returns whether a text frame's anchored objects were drawn with it.
@@ -867,6 +868,14 @@ pub fn drawn_graphics(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Resul
         });
     });
     Ok(n)
+}
+
+/// Items anchored in the composed frame, including its notes and cells. Use the same
+/// clipping and visibility rules as the PDF writer when planning effect images.
+pub fn drawn_anchors(frame: &designcraft_compose::FrameText) -> impl Iterator<Item = &Item> {
+    anchored_objects(frame, Affine::IDENTITY)
+        .into_iter()
+        .filter_map(|(it, _, _, clips)| (item_exported(it) && !hidden_by_cells(&clips)).then_some(it))
 }
 
 /// Whether the cells that clip an anchored object (`clips`, from [`anchored_objects`]) hide it
