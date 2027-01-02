@@ -313,7 +313,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let del = r.start.min(st.len())..r.end.min(st.len());
-                st.delete(del.clone());
+                st.delete_before_insert(del.clone());
                 if t.cell.is_none() {
                     d.adjust_text_ranges(t.story, del, 0);
                 }
@@ -390,7 +390,7 @@ fn paste_slice(
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
-            st.delete(r.clone());
+            st.delete_before_insert(r.clone());
             // The tables still anchored once the selection is gone: a deleted table's id may
             // be handed to a pasted one.
             let before = anchored_table_ids(st);

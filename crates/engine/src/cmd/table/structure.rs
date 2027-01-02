@@ -296,7 +296,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let r = at.clone();
         let len0 = st.len();
-        st.delete(r.clone());
+        st.delete_before_insert(r.clone());
         st.insert_table(r.start, table);
         let ins_len = st.len().saturating_sub(len0.saturating_sub(r.len()));
         // Text ranges (conditions, hyperlinks, bookmarks) index story text, not cell text.
@@ -393,7 +393,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
             ts.apply_to(&mut table, cells);
         }
         let len0 = st.len();
-        st.delete(a..b);
+        st.delete_before_insert(a..b);
         let anchor = st.insert_table(a, table);
         let ins_len = st.len().saturating_sub(len0.saturating_sub(b - a));
         d.adjust_text_ranges(t.story, a..b, ins_len);
