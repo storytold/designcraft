@@ -23,7 +23,7 @@ Shortcuts on this page use Ctrl. On macOS, use Cmd instead of Ctrl.
 | Images   | png, jpg, jpeg, gif, webp, tif, tiff, bmp, psd, svg                             |
 | Vector   | pdf, ai, eps                                                                    |
 | Text     | txt, docx, rtf, md                                                              |
-| Table    | xlsx, xlsm (placed as a table; macros are left out)                             |
+| Table    | xlsx (placed as a table)                                                        |
 | Layout   | idml, designcraft (one page's objects, placed as a group)                       |
 | Media    | mp4, m4v, mov, webm, mp3, m4a, wav, ogg (placed in a media frame)               |
 
