@@ -199,7 +199,9 @@ The interface's icon set, provenance above (**UI icons**). Where an icon shows a
 | `assets/icons/objdistribute-v.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/opacity.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/orient-landscape.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/orient-landscape-reverse.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/orient-portrait.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/orient-portrait-reverse.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/page-count.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/palign-center.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/palign-justify-all.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
@@ -254,6 +256,7 @@ The interface's icon set, provenance above (**UI icons**). Where an icon shows a
 | `assets/icons/panel-track.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
 | `assets/icons/panel-transform.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/panel-transitions.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
+| `assets/icons/panel-trap-presets.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/panel-typography.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon; letters from Inter 4.001 outlines (OFL-1.1) |
 | `assets/icons/panel-wrap.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |
 | `assets/icons/para-border.svg` | DesignCraft contributors | written by hand as SVG for DesignCraft (16-unit grid, `currentColor` ink) | MIT OR Apache-2.0 | Original UI icon |

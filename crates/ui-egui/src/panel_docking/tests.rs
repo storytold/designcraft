@@ -1816,6 +1816,25 @@ fn the_history_flyout_is_as_tall_as_its_states() {
     assert!(many.1 > 0.0, "a list longer than the window scrolls");
 }
 
+/// The flyout measures its panel before it draws it; the measuring run doesn't use up the announcement of a bad page range.
+#[test]
+fn the_preflight_flyout_announces_a_page_range_it_does_not_understand() {
+    let mut app = essentials();
+    app.ui.rail = Some(vec![vec!["preflight".to_string()]]);
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.panel", json!({"panel": "preflight"})).unwrap();
+    assert_eq!(app.ui.docking_flyout.as_deref(), Some("preflight"));
+    let mut h = harness(app, vec2(1280.0, 900.0));
+    h.run_steps(20);
+    assert!(h.state_mut().run("app.preflightPageRange", json!({"text": "abc"})).is_err());
+    let said = |h: &Harness<'static, DesignApp>| h.query_by_role_and_label(Role::Status, "Page range not understood: abc").is_some();
+    let announced = (0..10).any(|_| {
+        h.run_steps(1);
+        said(&h)
+    });
+    assert!(announced);
+}
+
 /// A tab group with History in front floats at the same height with a few states as with many: its list fills the window.
 #[test]
 fn a_floated_history_group_is_as_tall_with_few_states_as_with_many() {

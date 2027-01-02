@@ -226,12 +226,17 @@ pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
     let _ = run_update(app, command, json!({}));
 }
 
-/// Runs the book update `command`, its outcome in the status line.
+/// Runs the book update `command`, its outcome in the status line and its warnings in their own window.
 pub(crate) fn run_update(app: &mut DesignApp, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
     let done = app.run(command, params);
     match &done {
         Ok(_) if command == "book.refreshToc" => {
             app.status(crate::i18n::tr(&app.ui.language, "Book Table of Contents refreshed.").to_string());
+        }
+        Ok(result) if command == "book.syncStyles" => {
+            let file = app.session.book.as_ref().map(|b| b.path.clone()).unwrap_or_default();
+            let name = std::path::Path::new(&file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
+            app.show_warnings("Synchronize Book", &name, result);
         }
         Ok(_) => {}
         Err(e) => {
@@ -339,6 +344,8 @@ enum BookAction {
     Paginate,
     Sync,
     Export,
+    Preflight,
+    CancelPreflight,
     RefreshToc,
     StyleSource(usize),
     /// The list changed the selection to these documents; `by_key` announces it.
@@ -375,8 +382,9 @@ impl craft_behavior::DisplayOrder<usize> for BookRows {
 }
 impl craft_behavior::ItemSource<usize> for BookRows {}
 
-/// A row's range and status: `5–12 · Open, unsaved`, and the same for a screen reader: `pages 5–12, Open, unsaved`.
-fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
+/// A row's range, preflight result (`mark`) and status: `5–12 · × 2 errors · Open, unsaved`, and the same for a screen
+/// reader: `pages 5–12, 2 errors, Open, unsaved`. A narrow panel cuts the caption at its end, so the result comes early.
+fn book_row_caption(lang: &str, d: &serde_json::Value, mark: Option<&crate::book_preflight::Mark>) -> (String, String) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let status = d["status"].as_str().unwrap_or("available");
     let available = status == "available";
@@ -400,9 +408,16 @@ fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
     if available && d["numberingCurrent"].as_bool() == Some(false) {
         words.push(tr("Needs numbering update"));
     }
-    let caption = std::iter::once(range.clone()).chain(words.iter().cloned()).collect::<Vec<_>>().join(" · ");
-    let spoken = std::iter::once(tr("pages {range}").replace("{range}", &range)).chain(words).collect::<Vec<_>>().join(", ");
-    (caption, spoken)
+    let (mut shown, mut spoken) = (words.clone(), words);
+    if let Some(mark) = mark {
+        // Of a document that can't be read, the status is the reason why nothing is known.
+        let at = if available { 0 } else { shown.len() };
+        shown.insert(at, mark.shown());
+        spoken.insert(at, mark.spoken().to_owned());
+    }
+    shown.insert(0, range.clone());
+    spoken.insert(0, tr("pages {range}").replace("{range}", &range));
+    (shown.join(" · "), spoken.join(", "))
 }
 
 /// The Book panel: New, Open, Save, Save As and Close, the document list, and the book-wide actions.
@@ -411,7 +426,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     use craft_ui_widgets::contract::{
         Bind, CollectionEvent, DragScope, LeadSource, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     };
-    use craft_ui_widgets::display::{Divider, Shade, Text};
+    use craft_ui_widgets::display::{Divider, Elide, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{List, ListRow, RowEvent, TrailingFace};
     use craft_ui_widgets::primitives::IconSpec;
@@ -443,6 +458,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     engine_selection.sort_unstable();
     engine_selection.dedup();
     let modified = info.as_ref().is_some_and(|i| i["modified"].as_bool() == Some(true));
+    let preflight = crate::book_preflight::progress(app);
     let app_ref: &DesignApp = app;
     Stack::new().id_salt("book").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("book_open_buttons").wrap(true).show(ui, |ui, _| {
@@ -495,6 +511,8 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 .show(ui);
         }
         let paths: Vec<String> = documents.iter().map(|d| d["path"].as_str().unwrap_or_default().to_string()).collect();
+        // A book that was never preflighted has no marks.
+        let marked = preflight.running || documents.iter().any(|d| !d["preflight"].is_null());
         let rows = BookRows(paths.iter().map(|p| book_stem(p)).collect());
         // The engine owns the selection; the list's lead and anchor are kept here between frames.
         let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
@@ -527,13 +545,19 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 let Some(d) = documents.get(i) else { return ListRow::spacer() };
                 let path = &paths[i];
                 // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
-                let file = d["file"].as_str().unwrap_or(path).to_string();
-                let (caption, spoken) = book_row_caption(&lang, d);
+                let file = d["file"].as_str().unwrap_or(path);
+                let mark = marked.then(|| crate::book_preflight::mark(&lang, d));
+                let (caption, spoken) = book_row_caption(&lang, d, mark.as_ref());
+                let mut tip = format!("{file}\n{caption}");
+                tip.extend(mark.and_then(|mark| mark.why).map(|why| format!("\n{why}")));
+                // Cut with an ellipsis where the row lacks room, unlike a plain trailing text. It covers the row there, so it
+                // has the row's tooltip.
+                let caption = Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::End).tooltip(tip.clone());
                 let name = rows.0[i].clone();
                 ListRow::new(name.clone())
                     .accessible_name(format!("{name}: {path} ({}), {spoken}", i + 1))
-                    .tooltip(file)
-                    .trailing(caption)
+                    .tooltip(tip)
+                    .trailing_field(caption, |_| {})
                     .trailing_part(SOURCE_PART, TrailingFace::toggle(IconSpec::disc(), i == source), book_row_name(&lang, "Style source", path, i))
                     .trailing_part(REMOVE_PART, TrailingFace::Icon(IconSpec::svg(crate::icons::id("trash"))), book_row_name(&lang, "Remove", path, i))
                     .state(icx.row.clone())
@@ -606,10 +630,18 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             if book_button(app_ref, ui, "book_sync", &tr("Synchronize")) {
                 acts.push(BookAction::Sync);
             }
+            // One button, so the focus stays on it when the check starts and ends.
+            let label = tr(if preflight.running { "Cancel Preflight" } else { "Preflight Book…" });
+            if book_action(app_ref, ui, "book_preflight", &label, !preflight.stopping && (preflight.running || !documents.is_empty())) {
+                acts.push(if preflight.running { BookAction::CancelPreflight } else { BookAction::Preflight });
+            }
             if book_button(app_ref, ui, "book_export", &tr("Export PDF…")) {
                 acts.push(BookAction::Export);
             }
         });
+        if let Some(line) = &preflight.line {
+            Text::new(line.clone()).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
+        }
     });
     for act in acts {
         match act {
@@ -684,6 +716,12 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             BookAction::Export => {
                 crate::dialogs::open_book_pdf_export(app);
             }
+            BookAction::Preflight => {
+                if let Err(e) = app.run("app.preflightBook", json!({})) {
+                    app.status_error("Book", e);
+                }
+            }
+            BookAction::CancelPreflight => crate::book_preflight::cancel(app),
             BookAction::RefreshToc => update_book(app, "book.refreshToc"),
             BookAction::Move { from, to } => {
                 if from == to {
@@ -722,13 +760,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 Ok(_) => {}
                 Err(e) => app.status_error("Book", e),
             },
-            BookAction::OpenDocuments(documents) => {
-                for index in documents {
-                    if let Err(e) = app.run("book.openDocument", json!({"index": index})) {
-                        app.status_error("Book", e);
-                    }
-                }
-            }
+            BookAction::OpenDocuments(documents) => crate::book_preflight::open_documents(app, &documents),
             BookAction::Remove(i) => {
                 if app.run("book.remove", json!({"index": i})).is_ok() {
                     follow_marks(&ctx, |k| removed_index(k, &[i]));

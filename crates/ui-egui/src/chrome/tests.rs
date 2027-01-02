@@ -160,18 +160,14 @@ fn keys_typed_in_the_search_field_stay_out_of_the_document() {
     assert_eq!(field.value().unwrap_or_default(), "", "the query is cleared");
 }
 
-/// The centre of the status bar's preflight count: the control in the status bar that names Preflight or what it counts (the
-/// dock's Preflight icon is a button of the same name above it).
+/// The centre of the status bar's preflight count, whose name is what it counts, then Preflight.
 fn preflight_count<S>(h: &egui_kittest::Harness<'static, S>) -> egui::Pos2 {
     let bar = status_bar_rect(h);
-    h.query_all_by(|n| {
-        n.role() != egui::accesskit::Role::Label && n.label().is_some_and(|l| l == "Preflight" || l.contains("error") || l.contains("Checking"))
-    })
-    .map(|n| n.rect())
-    .filter(|r| bar.contains(r.center()))
-    .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
-    .expect("the status bar's preflight count")
-    .center()
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.ends_with(", Preflight")))
+        .map(|n| n.rect())
+        .find(|r| bar.contains(r.center()))
+        .expect("the status bar's preflight count")
+        .center()
 }
 
 /// The status bar's rect.

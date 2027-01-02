@@ -1069,13 +1069,13 @@ mod tests {
         let english = "Choose at least one layout.";
         let mut app = kit::app(1, false);
         app.ui.language = "de".into();
-        app.ui.dialog = Some(Dialog::new("print", json!({"range": "layouts", "layouts": []})));
+        app.ui.dialog = Some(crate::dialogs::print_dialog::draft(&mut app, json!({"range": "layouts", "layouts": []})));
         assert!(crate::dialogs::confirm(&mut app).is_err(), "OK is refused");
         let german = crate::i18n::tr("de", english);
         let mut h = kit::harness(app);
         kit::steps(&mut h, 2);
         assert_eq!(kit::draft(&h).s("status"), english, "the status stays English");
-        assert!(h.query_by_label(german).is_some(), "the status line is German");
+        assert!(h.query_all_by_label_contains(german).next().is_some(), "the status line is German");
     }
 
     /// Find/Change keeps its count messages in English and shows them in the interface language.

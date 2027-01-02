@@ -1,6 +1,6 @@
 # Where DesignCraft falls short of InDesign
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (gap 5: a start that finds no graphics adapter at all forgets the recorded backend failures once; gap 3: IDML override pairs restore local copies, keep legacy lists warning-free and index export pairing; gap 3 shrunk: object-style anchored-object settings survive IDML import/export as editable data, #2920; gap 4: Optical kerning fitted to InDesign's values on ten faces, size dependence open (#2517); Estonian hyphenation; gap 7 closed: pull-request quality gate already runs; linked placed images and multi-image place; gap 20: automatic recovery and Pages-panel thumbnails moved off the interface thread; gap 21 shrunk: pt-BR translates the whole interface; gap 29 added: document tabs can't be reordered (overflowing tabs now scroll); placed graphic layer-option preservation and explicit rendering warnings; gap 16 shrunk: File › File Info; gap 16: Convert Variable to Text; gap 28 added: placed-PDF font repair remains after visible unembedded font detection, #909; gap 26 shrunk: autoflow fills the following pages before it adds pages at the end; gap 6 shrunk: Type › Reload Fonts reads fonts installed, edited or removed while running (#328); gap 3: Package links are relative, #340; gap 27 closed: the loaded text cursor threads into a frame inside a group (#1075); .indd and .indt open through indd-utils; gap 0 shrunk: text threads by hand; threading gaps added; Optical kerning from outlines (#181); gap 6: macOS lists fonts that font services and managers activate; shared print spooler; image clipping paths from IDML; Tabs panel listed as present (#343); book chapter update safety; gap 16: Based on Parent leftovers; bounded control click/drag input; swatches on placed greyscale and bitmap images) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-30 · **Change:** minor (gap 13: Russian hyphenation (hyph-ru); gap 10: the Print dialog has the printer's own options on CUPS; gap 5: a start that finds no graphics adapter at all forgets the recorded backend failures once; gap 3: IDML override pairs restore local copies, keep legacy lists warning-free and index export pairing; gap 3 shrunk: object-style anchored-object settings survive IDML import/export as editable data, #2920; gap 4: Optical kerning fitted to InDesign's values on ten faces, size dependence open (#2517); Estonian hyphenation; gap 7 closed: pull-request quality gate already runs; linked placed images and multi-image place; gap 20: automatic recovery and Pages-panel thumbnails moved off the interface thread; gap 21 shrunk: pt-BR translates the whole interface; gap 29 added: document tabs can't be reordered (overflowing tabs now scroll); placed graphic layer-option preservation and explicit rendering warnings; gap 16 shrunk: File › File Info; gap 16: Convert Variable to Text; gap 28 added: placed-PDF font repair remains after visible unembedded font detection, #909; gap 26 shrunk: autoflow fills the following pages before it adds pages at the end; gap 6 shrunk: Type › Reload Fonts reads fonts installed, edited or removed while running (#328); gap 3: Package links are relative, #340; gap 27 closed: the loaded text cursor threads into a frame inside a group (#1075); .indd and .indt open through indd-utils; gap 0 shrunk: text threads by hand; threading gaps added; Optical kerning from outlines (#181); gap 6: macOS lists fonts that font services and managers activate; shared print spooler; image clipping paths from IDML; Tabs panel listed as present (#343); book chapter update safety; gap 16: Based on Parent leftovers; bounded control click/drag input; swatches on placed greyscale and bitmap images) · **Target:** Adobe InDesign 2026 (21.6)
 
 Every known shortfall against InDesign 2026, one entry each, ranked by how much it stops an
 InDesign professional from doing real work. This is the work list: agents pick from the top.
@@ -147,10 +147,13 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Doc:** [file-format-parity.md](file-format-parity.md)
 
 ### 10. Printing (H, F)
-- **Missing:** PostScript, a printer-driver options UI, separations to device, print presets, or trapping.
+- **Missing:** PostScript, print presets, or trapping (trap presets can be set up and assigned to pages, and are saved with the document, but change no output).
+  Opening an IDML or INDD file reads neither trap presets nor the pages' assignments, and gives no
+  warning. The window has no control for a book's synchronize options, trap presets among them.
 - **Have:** `file.print` exports selected pages/spreads with marks and bleed, then submits through
-  craft-print: CUPS on macOS/Linux and the Windows PDF raster spooler. Physical printer fidelity
-  remains a hardware check.
+  craft-print: CUPS on macOS/Linux and the Windows PDF raster spooler. The Print dialog has sections,
+  a preview, a summary, paper sizes, orientation, scale, tiling and thumbnails, the printer's own options
+  on CUPS, and settings kept with the document. Physical printer fidelity remains a hardware check.
 - **Estimate:** 25–45 h. **Doc:** [hardware-parity.md](hardware-parity.md)
 
 ### 11. Paragraph and character style editing reliability (F)
@@ -166,7 +169,7 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 25–40 h.
 
 ### 13. Hyphenation and spelling languages (T, L)
-- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; bundled spelling
+- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian, Russian and 11 Indic languages; bundled spelling
   dictionaries for every language but English (others are checked only with an installed Hunspell
   dictionary, [spelling.md](spelling.md)). InDesign ships dictionaries for ~40 languages.
 - **Estimate:** 30–60 h (permissively licensed patterns exist for most; spelling word lists need
@@ -314,6 +317,7 @@ Cue. These are excluded from every percentage.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | trivial | Gap 13 shrunk: Russian hyphenates (hyph-ru) |
 | 2026-12-08 | minor | Gap 4 shrunk: Optical kerning is fitted to InDesign's values on ten text faces (#2517); its dependence on type size is still missing (#1429) and optical estimate lowered to 2–5 h |
 | 2026-11-15 | trivial | Gap 7 closed: the quality gate already runs on every pull request and push to main (#1352) |
 | 2026-11-14 | minor | Gaps 19 and 20 shrunk: placed files are linked with proxies and a hash (save format 5); multi-image place cursor, grid and contact sheet |

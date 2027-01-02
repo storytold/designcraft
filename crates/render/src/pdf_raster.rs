@@ -120,15 +120,7 @@ pub fn pdf_page_png_options_checked(
 /// Rasterize a PDF page and fail if the renderer reports lost page content.
 pub fn render_pdf_page_checked(bytes: &[u8], page: usize, max_side: u32) -> Result<Pixmap, PdfRasterError> {
     let raster = render_pdf_raster(bytes, page, max_side)?;
-    if raster.diagnostics.image_decode_failed {
-        return Err(PdfRasterError::ImageDecode);
-    }
-    if raster.diagnostics.unsupported_font {
-        return Err(PdfRasterError::UnsupportedFont);
-    }
-    if raster.diagnostics.content_truncated {
-        return Err(PdfRasterError::ContentTruncated);
-    }
+    complete(raster.diagnostics)?;
     Ok(raster_pixmap(&raster))
 }
 
@@ -167,6 +159,87 @@ fn render_pdf_raster(bytes: &[u8], page: usize, max_side: u32) -> Result<craft_p
         &craft_pdf::raster::Options { scale: [scale; 2], ..Default::default() },
     )
     .map_err(PdfRasterError::Render)
+}
+
+/// A PDF about to be printed as pictures, opened once for all its pages.
+pub struct PrintPages(craft_pdf::syntax::Pdf);
+
+/// The side of the tiles a page is drawn in: one render holds at most 8192 pixels a side.
+const PRINT_TILE: u32 = 4096;
+
+impl PrintPages {
+    pub fn open(bytes: &[u8]) -> Result<Self, PdfRasterError> {
+        craft_pdf::open_slice(bytes, None).map(Self).map_err(|e| match e {
+            craft_pdf::OpenError::Load(_) => PdfRasterError::InvalidPage,
+            other => PdfRasterError::Input(other),
+        })
+    }
+
+    /// Every page's size in points, as [`pdf_page_size`] gives it.
+    pub fn sizes(&self) -> Vec<(f64, f64)> {
+        self.0.pages().iter().map(|p| p.render_dimensions()).map(|(w, h)| (f64::from(w), f64::from(h))).collect()
+    }
+
+    /// Page `page` (0-based) on white paper, filling `width` × `height` pixels exactly: sRGB, three
+    /// bytes a pixel, top row first. Fails, as [`render_pdf_page_checked`] does, if the renderer
+    /// reports lost page content.
+    pub fn render_rgb(&self, page: usize, size: (u32, u32)) -> Result<Vec<u8>, PdfRasterError> {
+        self.render_tiles(page, size, PRINT_TILE)
+    }
+
+    /// [`Self::render_rgb`] in tiles of at most `tile` pixels a side.
+    pub(crate) fn render_tiles(&self, page: usize, (width, height): (u32, u32), tile_side: u32) -> Result<Vec<u8>, PdfRasterError> {
+        use craft_pdf::raster;
+        let p = self.0.pages().get(page).ok_or(PdfRasterError::MissingPage { page: page.saturating_add(1) })?;
+        let (w, h) = p.render_dimensions();
+        if width == 0 || height == 0 || !(w > 0.0 && h > 0.0) {
+            return Err(PdfRasterError::InvalidPage);
+        }
+        let row = width as usize * 3;
+        let bytes = row.checked_mul(height as usize).ok_or(raster::Error::OutputLimit)?;
+        let mut rgb = Vec::new();
+        rgb.try_reserve_exact(bytes).map_err(|_| raster::Error::Allocation)?;
+        rgb.resize(bytes, 0u8);
+        let cache = raster::RenderCache::new();
+        let settings = craft_pdf::interpret::InterpreterSettings::default();
+        for top in (0..height).step_by(tile_side as usize) {
+            for left in (0..width).step_by(tile_side as usize) {
+                let size = [(width - left).min(tile_side), (height - top).min(tile_side)];
+                let options = raster::Options {
+                    scale: [width as f32 / w, height as f32 / h],
+                    size: Some(size),
+                    offset: [left as f32, top as f32],
+                    background: [255; 4],
+                    ..Default::default()
+                };
+                let tile = raster::render(p, &cache, &settings, &options)?;
+                complete(tile.diagnostics)?;
+                for (y, pixels) in tile.bytes().chunks_exact(size[0] as usize * 4).enumerate() {
+                    let start = (top as usize + y) * row + left as usize * 3;
+                    let out = rgb.get_mut(start..start + size[0] as usize * 3).ok_or(raster::Error::BufferLength)?;
+                    // The paper is opaque, so every pixel is.
+                    for (to, from) in out.as_chunks_mut::<3>().0.iter_mut().zip(pixels.as_chunks::<4>().0) {
+                        *to = [from[0], from[1], from[2]];
+                    }
+                }
+            }
+        }
+        Ok(rgb)
+    }
+}
+
+/// An error for page content the renderer reports it lost.
+fn complete(diagnostics: craft_pdf::raster::Diagnostics) -> Result<(), PdfRasterError> {
+    if diagnostics.image_decode_failed {
+        return Err(PdfRasterError::ImageDecode);
+    }
+    if diagnostics.unsupported_font {
+        return Err(PdfRasterError::UnsupportedFont);
+    }
+    if diagnostics.content_truncated {
+        return Err(PdfRasterError::ContentTruncated);
+    }
+    Ok(())
 }
 
 /// A page box of a PDF page (`crop`, `trim`, `bleed`, `art`, `media`) as (x, y, w, h) in points

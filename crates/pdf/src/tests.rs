@@ -7,7 +7,7 @@ use designcraft_geom::Rect;
 
 use crate::*;
 
-fn doc_with_text(text: &str) -> Document {
+pub(crate) fn doc_with_text(text: &str) -> Document {
     let mut d = Document::new(&NewDocument { pages: 2, ..NewDocument::default() });
     let lid = d.default_layer();
     d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 576.0, 300.0), lid, text, ParaFormat::default()).unwrap();
@@ -157,13 +157,68 @@ fn boxes_bleed_and_marks() {
     assert!(s.contains("/MediaBox[0 0 630 810]"));
     assert!(s.contains("/BleedBox[0 0 630 810]"));
     let s = uncompressed(&d, PdfOptions { bleed: true, marks: Marks::ALL, pages: Some(vec![1]), ..Default::default() });
-    // margin = max(offset 6, bleed 9) + 18 + 6 = 33
-    assert!(s.contains("/MediaBox[0 0 678 858]"), "marks area");
+    // margin = max(offset 6, bleed 9) + 18 = 27
+    assert!(s.contains("/MediaBox[0 0 666 846]"), "marks area");
     assert!(s.contains("/All"), "registration colour");
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { marks: Marks::ALL, pages: Some(vec![1]), ..Default::default() }).unwrap();
     let t = extract_text(&bytes);
     assert_eq!(t.len(), 1);
     assert!(t[0].contains("Page 2"), "{t:?}");
+}
+
+/// Marks and Bleeds › Use Document Bleed Settings off: the export's own top, bottom, inside and
+/// outside bleed, inside and outside following the page side.
+#[test]
+fn own_bleed_amounts_follow_the_page_side() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, ..NewDocument::default() });
+    d.settings.bleed = [9.0; 4];
+    let own = |page| PdfOptions { bleed: true, bleed_override: Some([1.0, 2.0, 3.0, 4.0]), pages: Some(vec![page]), ..Default::default() };
+    // Page 1 is a right page: inside on the left.
+    let s = uncompressed(&d, own(0));
+    assert!(s.contains("/MediaBox[0 0 619 795]"), "{}", &s[..s.len().min(3000)]);
+    assert!(s.contains("/TrimBox[3 2 615 794]"));
+    // Page 2 is a left page: outside on the left.
+    let s = uncompressed(&d, own(1));
+    assert!(s.contains("/TrimBox[4 2 616 794]"));
+    // Without `bleed` the amounts are not used.
+    let s = uncompressed(&d, PdfOptions { bleed_override: Some([1.0, 2.0, 3.0, 4.0]), pages: Some(vec![0]), ..Default::default() });
+    assert!(s.contains("/MediaBox[0 0 612 792]"));
+    // Hostile amounts count as no bleed.
+    let s = uncompressed(
+        &d,
+        PdfOptions { bleed: true, bleed_override: Some([f64::NAN, -5.0, f64::INFINITY, 0.0]), pages: Some(vec![0]), ..Default::default() },
+    );
+    assert!(s.contains("/MediaBox[0 0 612 792]"));
+}
+
+/// Include Slug Area: the media box takes in the slug and what lies in it prints; the bleed box
+/// stays the bleed.
+#[test]
+fn slug_area_widens_the_media_box_and_prints() {
+    let mut d = doc_with_text("x");
+    d.settings.bleed = [9.0; 4];
+    d.settings.slug = [20.0, 30.0, 20.0, 20.0];
+    d.swatches.push(Swatch {
+        name: "Slug Ink".into(),
+        value: SwatchValue::Color { color: Color::cmyk(0.0, 0.5, 1.0, 0.0), color_type: ColorType::Spot },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    // A job note in the slug, outside the bleed.
+    add_box(&mut d, Rect::new(-19.0, 805.0, 100.0, 815.0), "Slug Ink");
+    let with_slug = PdfOptions { bleed: true, slug: Slug::Document, pages: Some(vec![0]), ..Default::default() };
+    let s = uncompressed(&d, with_slug.clone());
+    assert!(s.contains("/MediaBox[0 0 652 842]"), "{}", &s[..s.len().min(3000)]);
+    assert!(s.contains("/TrimBox[20 30 632 822]"));
+    assert!(s.contains("/BleedBox[11 21 641 831]"));
+    assert!(s.contains("/Slug#20Ink"), "the slug's content prints");
+    let s = uncompressed(&d, PdfOptions { slug: Slug::Off, ..with_slug.clone() });
+    assert!(s.contains("/MediaBox[0 0 630 810]"));
+    assert!(!s.contains("/Slug#20Ink"), "without the slug area it is cut off");
+    // Printer's marks reach 27 pt: past the slug on three sides, not at the bottom.
+    let s = uncompressed(&d, PdfOptions { marks: Marks::ALL, ..with_slug });
+    assert!(s.contains("/MediaBox[0 0 666 849]"));
 }
 
 #[test]
@@ -386,7 +441,7 @@ pub(crate) fn blank_png(side: u32) -> Vec<u8> {
     png
 }
 
-fn place(d: &mut Document, data: Vec<u8>, px: (u32, u32)) {
+pub(crate) fn place(d: &mut Document, data: Vec<u8>, px: (u32, u32)) {
     place_at(d, data, px, designcraft_geom::Affine::translate((72.0, 72.0)) * designcraft_geom::Affine::scale(50.0));
 }
 
@@ -478,7 +533,7 @@ fn an_image_past_the_decode_budget_is_skipped_with_a_warning() {
 }
 
 /// Every image XObject in a PDF: its /ColorSpace name (`?` when not a name) and decoded samples.
-fn image_xobjects(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn image_xobjects(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     use craft_pdf::syntax::object::Name;
     let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
     pdf.objects()
@@ -734,6 +789,9 @@ fn a_form_fields_frame_text_is_not_hidden_under_its_widget() {
     let opts = PdfOptions { standard: Standard::PdfX4, created: Some(1_700_000_000), ..Default::default() };
     let x4 = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
     assert!(extract_text(&x4.bytes).concat().contains("my private text"), "without the field, the text is drawn");
+    // Pages for another PDF have no fields either.
+    let page = export_pdf(&d, &Cache::new(), &PdfOptions { form_fields: false, ..Default::default() }).unwrap();
+    assert!(!String::from_utf8_lossy(&page).contains("/AcroForm") && extract_text(&page).concat().contains("my private text"));
 }
 
 /// A page with a text frame converted to a text field holding "my private text".
@@ -2535,6 +2593,82 @@ fn compression_effective_resolution_follows_the_placed_width() {
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
 }
 
+/// A raster that is only a table cell's graphic is measured like any other placement, so
+/// compression downsampling applies to it (#4331).
+#[test]
+fn compression_downsamples_table_cell_graphics() {
+    use designcraft_doc::Graphic;
+    use designcraft_geom::Affine;
+    // `visible`: the scale of the same asset in a nested cell whose text cell draws it.
+    let build = |visible: Option<f64>| -> Document {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let asset = designcraft_doc::AssetId(d.alloc());
+        let data = raster(image::ImageFormat::Png, false);
+        let mime = designcraft_images::mime(&data).into();
+        d.assets.insert(
+            asset,
+            std::sync::Arc::new(designcraft_doc::Asset {
+                id: asset,
+                name: "cell.png".into(),
+                mime,
+                data: data.into(),
+                pixels: Some((8, 8)),
+                ..Default::default()
+            }),
+        );
+        let graphic = |scale: f64| Graphic {
+            transparency: Default::default(),
+            layer_options: None,
+            asset,
+            size: (8.0, 8.0),
+            xf: Affine::scale(scale),
+            clip: None,
+            auto_fit: designcraft_doc::Fitting::FitProportionally,
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            color: None,
+        };
+        let mut t = designcraft_doc::Table::new(1, 2, 1, 0, 0, 200.0);
+        for row in &mut t.rows {
+            row.height = 100.0;
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+        }
+        // A graphic cell does not draw its text, so a wider graphic in a nested table must not
+        // count as a placement.
+        let mut nested = designcraft_doc::Table::new(2, 1, 1, 0, 0, 1600.0);
+        nested.rows[0].height = 40.0;
+        nested.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        nested.cell_mut(0, 0).unwrap().graphic = Some(graphic(200.0));
+        {
+            let cell = t.cell_mut(0, 0).unwrap();
+            cell.graphic = Some(graphic(50.0));
+            cell.text.insert_table(0, nested);
+        }
+        if let Some(scale) = visible {
+            // The second row's cell has no graphic, so its text draws a nested table: the graphic
+            // in that table is a visible nested placement of the same asset.
+            let mut shown = designcraft_doc::Table::new(3, 1, 1, 0, 0, 1000.0);
+            shown.rows[0].height = 20.0;
+            shown.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+            shown.cell_mut(0, 0).unwrap().graphic = Some(graphic(scale));
+            t.cell_mut(1, 0).unwrap().text.insert_table(0, shown);
+        }
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        d
+    };
+    // 8 px over 400 pt at 0.72 ppi: downsampled to 4×4 (without a placed width it stays 8×8,
+    // and the hidden 200× nested graphic, 1600 pt, would keep it at 8×8 if it counted).
+    assert_eq!(compressed(&build(None), colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
+    // The visible nested placement at 56× is 448 pt wide, the largest drawn placement (the 50×
+    // cell graphic is 400 pt; the hidden 200× one is not drawn). 8 px over 448 pt is 1.29 ppi,
+    // above 1.2, downsampled to 5×5: the larger drawn width controls the size.
+    assert_eq!(compressed(&build(Some(56.0)), colour(class(0.72, 1.2, None))), [(5, 5, "FlateDecode".into())]);
+}
+
 /// A greyscale image coloured by a swatch is downsampled as it would be without the swatch: its
 /// coverage gets the grey class's size. A bitmap image (coloured black by default) follows the
 /// monochrome class and stays lossless.
@@ -3297,6 +3431,22 @@ fn a_grey_psd_with_a_profile_keeps_its_values_and_profile() {
     assert_eq!(values, [vec![40, 200]]);
 }
 
+/// An SVG image inside a placed SVG that can't be read is left out of the PDF, and the export says so.
+#[test]
+fn a_placed_svg_that_leaves_out_an_embedded_svg_warns() {
+    let export = |inner: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="5" height="5"/><image width="10" height="10" href="data:image/svg+xml;utf8,{inner}"/></svg>"#
+        );
+        let mut d = doc_with_text("x");
+        place(&mut d, svg.into_bytes(), (10, 10));
+        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap().warnings
+    };
+    let whole = "%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='4' height='4'/%3E%3C/svg%3E";
+    assert!(!export(whole).iter().any(|w| w.contains("left out")));
+    assert!(export("%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect").iter().any(|w| w.contains("left out")));
+}
+
 /// Placed PDF and SVG content keeps its own colours in a converting export, and says so; the
 /// media placeholder is drawn in the destination's CMYK.
 #[test]
@@ -3365,4 +3515,92 @@ fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
     assert!(ops.iter().any(|(op, a)| op == "fill path" && *a < 0.9), "the fill is drawn through its level's opacity: {ops:?}");
     let strokes: Vec<f32> = ops.iter().filter(|(op, _)| op == "stroke path").map(|(_, a)| *a).collect();
     assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
+}
+
+/// A document's own swatch can have the name Text As Black would give its own: art and text in it print as in a swatch of
+/// any other name.
+#[test]
+fn text_black_spares_a_swatch_of_its_name() {
+    let export = |name: &str, black: bool| {
+        let mut d = doc_with_text("Link");
+        d.swatches.push(Swatch::color(name, Color::rgb(0.1, 0.2, 0.9)));
+        for style in &mut d.styles_mut().paragraph {
+            style.chars.fill = Some(name.into());
+        }
+        add_box(&mut d, Rect::new(36.0, 400.0, 136.0, 500.0), name);
+        let text_black = black.then_some(Color::cmyk(0.0, 0.0, 0.0, 1.0));
+        uncompressed(&d, PdfOptions { text_black, created: Some(0), ..Default::default() })
+    };
+    let own = export("\u{1}Text As Black", true);
+    assert_eq!(own, export("Blue", true));
+    assert_ne!(own, export("Blue", false), "the text turns black");
+}
+
+/// Text As Black draws coloured and gradient text in black, and leaves [Paper] text, white text
+/// and everything that isn't text.
+#[test]
+fn text_black_changes_only_visible_text() {
+    let blue = Color::rgb(0.1, 0.2, 0.9);
+    let black = Color::cmyk(0.0, 0.0, 0.0, 1.0);
+    let doc = |swatch: &str| {
+        let mut d = doc_with_text("Link");
+        d.swatches.push(Swatch::color("Blue", blue));
+        d.swatches.push(Swatch::color("White", Color::rgb(1.0, 1.0, 1.0)));
+        let mut gradient = designcraft_color::Gradient::default();
+        gradient.stops[1].color = blue;
+        d.swatches.push(Swatch { name: "Fade".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+        for style in &mut d.styles_mut().paragraph {
+            style.chars.fill = Some(swatch.into());
+        }
+        d
+    };
+    let export = |d: &Document, text_black| {
+        let opts = PdfOptions { text_black, created: Some(0), ..Default::default() };
+        uncompressed(d, opts)
+    };
+    for swatch in ["Blue", "Fade"] {
+        let d = doc(swatch);
+        assert_ne!(export(&d, Some(black)), export(&d, None), "{swatch} text changes");
+        // As text set in a plain 100% K swatch, which knocks out as this one does.
+        let mut plain = doc("K");
+        plain.swatches.push(Swatch::color("K", black));
+        assert_eq!(export(&d, Some(black)), export(&plain, None), "{swatch} text is black");
+    }
+    for swatch in ["White", designcraft_color::swatch::PAPER, designcraft_color::swatch::NONE] {
+        let d = doc(swatch);
+        assert_eq!(export(&d, Some(black)), export(&d, None), "{swatch} text stays");
+    }
+    // The art keeps its colour, and the black isn't converted into the destination.
+    let mut d = doc("Blue");
+    add_box(&mut d, Rect::new(36.0, 400.0, 136.0, 500.0), "Blue");
+    let output = convert(ColorConversion::Destination, Some(designcraft_color::cms::GENERIC_CMYK));
+    let s = uncompressed(&d, PdfOptions { text_black: Some(black), output, ..Default::default() });
+    assert!(s.contains("0 0 0 1 k"), "text in K alone");
+    let boxed = uncompressed(&d, PdfOptions { text_black: Some(black), ..Default::default() });
+    assert!(boxed.contains(" rg"), "the box is still RGB");
+}
+
+/// Into sRGB from another RGB working space, Convert to Destination converts RGB numbers and
+/// Preserve Numbers keeps them; CMYK becomes RGB with either.
+#[test]
+fn rgb_numbers_convert_or_stay_into_srgb() {
+    let mut d = doc_with_text("");
+    d.swatches.push(Swatch::color("Green", Color::rgb(0.2, 0.8, 0.4)));
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Green");
+    let adobe = designcraft_color::cms::ColorSettings { rgb: designcraft_color::cms::ADOBE_RGB.into(), ..Default::default() };
+    let cms = designcraft_color::cms::Cms::new(&adobe).unwrap();
+    let export = |d: &Document, conversion| {
+        let opts = PdfOptions { output: convert(conversion, Some(designcraft_color::cms::SRGB)), ..Default::default() };
+        crate::export::export_pdf_with_cms(d, &Cache::new(), &opts, &cms).unwrap().bytes
+    };
+    let fills = |conversion| crate::x1a_tests::rgb_fills(&export(&d, conversion));
+    let own = fills(ColorConversion::None);
+    assert_eq!(own.len(), 1, "the box is the page's one RGB fill: {own:?}");
+    assert_eq!(fills(ColorConversion::PreserveNumbers), own, "the numbers stay");
+    let converted = fills(ColorConversion::Destination);
+    assert_eq!(converted.len(), 1);
+    assert_ne!(converted, own, "the numbers convert");
+    d.swatches.push(Swatch::color("Ink", Color::cmyk(0.6, 0.3, 0.1, 0.05)));
+    add_box(&mut d, Rect::new(200.0, 36.0, 300.0, 136.0), "Ink");
+    assert!(!crate::default_cmyk::uses_device_cmyk(&export(&d, ColorConversion::PreserveNumbers)).unwrap());
 }

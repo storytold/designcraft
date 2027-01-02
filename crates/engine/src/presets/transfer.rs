@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use craft_settings::presets::{MAX_FILE_BYTES, PresetFolderError};
-use designcraft_doc::presets::{PresetEntry, same_name};
+use designcraft_doc::presets::{PresetEntry, name_key, same_name};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name_from, kind, load_live, not_found,
-    not_in_document, noun, partly_done, same_settings, stored_name, user_exists, user_name,
+    PresetKind, Source, bad_name, builtin, checked_name, decode, doc_entries, document_name, find, folder, folder_error, free_name_from, kind,
+    load_live, not_found, not_in_document, partly_done, same_settings, stored_name, user_exists, user_name,
 };
 use crate::cmd::bad;
 use crate::{Result, Session};
@@ -70,6 +70,10 @@ fn cant_travel<T: PresetKind>() -> String {
     format!("{} can't be kept in a document", T::LABEL)
 }
 
+fn one_in_document<T: PresetKind>() -> String {
+    format!("a document keeps one of the {}: remove the one it has first", T::LABEL)
+}
+
 // ---------- export ----------
 
 pub(super) fn export<T: PresetKind>(s: &Session, cmd: &str, name: &str, source: Source) -> Result<(String, Vec<u8>)> {
@@ -105,7 +109,16 @@ pub(super) fn import<T: PresetKind>(s: &mut Session, cmd: &str, incoming: Incomi
         Source::User => {}
     }
     let mut report = Imported { kind: T::ID, ..Imported::default() };
-    let entries = match incoming {
+    let entries = read::<T>(s, cmd, incoming, &mut report)?;
+    match into {
+        Source::Document => import_into_document::<T>(s, cmd, entries, on_conflict, report, false),
+        _ => import_into_user::<T>(s, cmd, entries, on_conflict, report),
+    }
+}
+
+/// The presets of `incoming`, checked; `report` takes those of a document that can't be read.
+fn read<T: PresetKind>(s: &Session, cmd: &str, incoming: Incoming<'_>, report: &mut Imported) -> Result<Vec<(String, T)>> {
+    Ok(match incoming {
         Incoming::File { name, bytes } => vec![read_file::<T>(s, cmd, name, bytes)?],
         Incoming::Entries(list) => list
             .iter()
@@ -117,11 +130,7 @@ pub(super) fn import<T: PresetKind>(s: &mut Session, cmd: &str, incoming: Incomi
                 }
             })
             .collect(),
-    };
-    match into {
-        Source::Document => import_into_document::<T>(s, cmd, entries, on_conflict, report),
-        _ => import_into_user::<T>(s, cmd, entries, on_conflict, report),
-    }
+    })
 }
 
 /// A preset file as a name (the file name's stem) and checked settings.
@@ -157,8 +166,9 @@ fn entry<T: PresetKind>(e: &PresetEntry) -> std::result::Result<(String, T), Str
 ///
 /// `current(name)` is the target's preset of that name: `None` when there is none, `Some(None)`
 /// when it can't be read as the kind. `reserved(name)`: the target refuses the name (a built-in's,
-/// one in square brackets). An entry meeting a reserved name or a preset that can't be read (it
-/// may come from a newer DesignCraft) always takes another name. Two entries with one name: the
+/// one in square brackets). An entry meeting a reserved name always takes another name. A preset that
+/// can't be read may come from a newer DesignCraft and is never replaced: an entry meeting it is
+/// skipped by [`OnConflict::Skip`] and takes another name otherwise. Two entries with one name: the
 /// second meets the first as a conflict.
 fn plan<T: PresetKind>(
     entries: Vec<(String, T)>,
@@ -178,8 +188,9 @@ fn plan<T: PresetKind>(
     };
     for (name, value) in entries {
         let planned = index.get(&name.to_lowercase()).copied();
+        let is_reserved = reserved(&name);
         let existing = match planned {
-            _ if reserved(&name) => Some(None),
+            _ if is_reserved => Some(None),
             Some(i) => writes.get(i).map(|(_, v)| Some(v.clone())),
             None => current(&name),
         };
@@ -191,6 +202,7 @@ fn plan<T: PresetKind>(
         match (existing, on_conflict) {
             (Some(v), _) if same_settings(&v, &value, &name) => report.unchanged.push(name),
             (Some(_), OnConflict::Skip) => report.skipped.push(name),
+            (None, OnConflict::Skip) if !is_reserved => report.skipped.push(name),
             (Some(_), OnConflict::Replace) => {
                 report.replaced.push(name.clone());
                 // A replaced slot keeps its key: the new name differs from the old one in case at most.
@@ -230,7 +242,7 @@ fn import_into_user<T: PresetKind>(
     let added = report.added.len() + report.renamed.len();
     // Counted in the place now: another window may have saved presets since this session's cache was read.
     if added > 0 && folder.list().len() + added > T::MAX_USER {
-        return Err(bad(cmd, format!("at most {} saved {} presets: the import would add {added}", T::MAX_USER, noun::<T>())));
+        return Err(bad(cmd, format!("at most {} saved {}: the import would add {added}", T::MAX_USER, T::LABEL.to_lowercase())));
     }
     let mut written = Vec::with_capacity(writes.len());
     let mut failed = None;
@@ -251,22 +263,37 @@ fn import_into_user<T: PresetKind>(
     }
 }
 
+/// The names an import of `incoming` into the active document would meet there with other settings,
+/// each once.
+pub(super) fn conflicts<T: PresetKind>(s: &mut Session, cmd: &str, incoming: Incoming<'_>) -> Result<Vec<String>> {
+    let mut report = Imported::default();
+    let entries = read::<T>(s, cmd, incoming, &mut report)?;
+    // What Skip leaves out is what the import meets. An entry that only meets an earlier one of the
+    // same import is no conflict with the document.
+    let mut skipped = import_into_document::<T>(s, cmd, entries, OnConflict::Skip, report, true)?.skipped;
+    let mut held: std::collections::HashSet<String> = doc_entries(s, T::ID).iter().map(|e| name_key(&e.name)).collect();
+    skipped.retain(|name| held.remove(&name_key(name)));
+    Ok(skipped)
+}
+
+/// `dry_run` stops before the edit, with the report of what it would do.
 fn import_into_document<T: PresetKind>(
     s: &mut Session,
     cmd: &str,
     entries: Vec<(String, T)>,
     on_conflict: OnConflict,
     mut report: Imported,
+    dry_run: bool,
 ) -> Result<Imported> {
     let list = doc_entries(s, T::ID).to_vec();
-    // The first entry of each name ignoring case, as `same_name` compares them.
+    // The first entry of each name, as `same_name` compares them.
     let mut by_name: HashMap<String, &PresetEntry> = HashMap::new();
     for e in &list {
-        by_name.entry(e.name.to_lowercase()).or_insert(e);
+        by_name.entry(name_key(&e.name)).or_insert(e);
     }
-    let current = |n: &str| by_name.get(&n.to_lowercase()).map(|e| super::decode::<T>(&e.settings));
-    let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|_: &str| false);
-    if writes.is_empty() {
+    let current = |n: &str| by_name.get(&name_key(n)).map(|e| decode::<T>(&e.settings));
+    let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|n: &str| document_name::<T>(n).is_err());
+    if writes.is_empty() || dry_run {
         return Ok(report);
     }
     let mut put = Vec::with_capacity(writes.len());
@@ -274,6 +301,12 @@ fn import_into_document<T: PresetKind>(
         value.set_name(&name);
         let settings = serde_json::to_value(&value).map_err(|e| bad(cmd, e.to_string()))?;
         put.push(PresetEntry { name, settings });
+    }
+    let new = put.iter().filter(|e| !by_name.contains_key(&e.name.to_lowercase())).count();
+    if T::ONE_IN_DOCUMENT && new > 0 && list.len() + new > 1 {
+        // With nothing to remove first, the import itself brings too many.
+        let too_many = || format!("a document keeps one of the {}, and this import has {new}", T::LABEL);
+        return Err(bad(cmd, if list.is_empty() { too_many() } else { one_in_document::<T>() }));
     }
     s.edit(|d, _| {
         for e in put {
@@ -286,6 +319,47 @@ fn import_into_document<T: PresetKind>(
 }
 
 // ---------- embedding ----------
+
+/// The active document's entry `name`, which a write of that name replaces, with its settings. One
+/// this build can't read is refused: it may come from a newer DesignCraft and is never replaced.
+pub(crate) fn replaceable<'a, T: PresetKind>(s: &'a Session, cmd: &str, name: &str) -> Result<Option<(&'a PresetEntry, T)>> {
+    let Some(e) = doc_entries(s, T::ID).iter().find(|e| same_name(&e.name, name)) else { return Ok(None) };
+    match decode::<T>(&e.settings) {
+        Some(held) => Ok(Some((e, held))),
+        None => Err(bad(cmd, format!("the document's preset `{}` can't be read; it may come from a newer DesignCraft", e.name))),
+    }
+}
+
+pub(super) fn save_in_document<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, mut value: T, replace: bool) -> Result<String> {
+    if !T::TRAVELS {
+        return Err(bad(cmd, cant_travel::<T>()));
+    }
+    let name = document_name::<T>(name).map_err(|e| bad(cmd, e))?;
+    value.check().map_err(|e| bad(cmd, e))?;
+    value.set_name(&name);
+    let settings = serde_json::to_value(&value).map_err(|e| bad(cmd, e.to_string()))?;
+    s.doc()?;
+    if T::ONE_IN_DOCUMENT
+        && doc_entries(s, T::ID).iter().any(|e| !same_name(&e.name, &name))
+        && !doc_entries(s, T::ID).iter().any(|e| same_name(&e.name, &name))
+    {
+        return Err(bad(cmd, one_in_document::<T>()));
+    }
+    if let Some((e, held)) = replaceable::<T>(s, cmd, &name)? {
+        if !replace {
+            return Err(bad(cmd, format!("the document has a preset named `{}`", e.name)));
+        }
+        if e.name == name && held == value {
+            return Ok(name);
+        }
+    }
+    s.edit(|d, _| {
+        d.presets.put(T::ID, PresetEntry { name: name.clone(), settings });
+        Ok(())
+    })?;
+    s.presets_changed();
+    Ok(name)
+}
 
 pub(super) fn embed<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, source: Option<Source>) -> Result<String> {
     if !T::TRAVELS {
@@ -305,10 +379,14 @@ pub(super) fn embed<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, sourc
     let settings = serde_json::to_value(&value).map_err(|e| bad(cmd, e.to_string()))?;
     let entry = PresetEntry { name: stored.clone(), settings };
     s.doc()?;
+    if T::ONE_IN_DOCUMENT && !doc_entries(s, T::ID).is_empty() && !doc_entries(s, T::ID).iter().any(|e| same_name(&e.name, &stored)) {
+        return Err(bad(cmd, one_in_document::<T>()));
+    }
     // Embedding what the document already holds would add an undo step that changes nothing.
     if doc_entries(s, T::ID).contains(&entry) {
         return Ok(stored);
     }
+    replaceable::<T>(s, cmd, &stored)?;
     s.edit(|d, _| {
         d.presets.put(T::ID, entry);
         Ok(())
@@ -325,6 +403,9 @@ pub(super) fn unembed<T: PresetKind>(s: &mut Session, cmd: &str, name: &str) -> 
     s.doc()?;
     if !doc_entries(s, T::ID).iter().any(|e| same_name(&e.name, name)) {
         return Err(bad(cmd, not_in_document::<T>(name)));
+    }
+    if let Some(why) = T::document_delete_refusal(&s.doc()?.doc, name) {
+        return Err(bad(cmd, why));
     }
     s.edit(|d, _| {
         d.presets.remove(T::ID, name);

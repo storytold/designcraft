@@ -341,7 +341,7 @@ fn x1a_dropped_inks_warning_says_they_wont_print() {
 
 /// The three-component fill operands of the first page's content, in order: `rg` (DeviceRGB),
 /// or `sc`/`scn` in an RGB space (PDF/A writes its RGB through an ICC-based space).
-fn rgb_fills(bytes: &[u8]) -> Vec<Vec<f32>> {
+pub(crate) fn rgb_fills(bytes: &[u8]) -> Vec<Vec<f32>> {
     let pdf = Pdf::new(bytes.to_vec()).unwrap();
     let content = pdf.pages().iter().next().unwrap().page_stream().unwrap().to_vec();
     let text = String::from_utf8_lossy(&content);
