@@ -310,3 +310,21 @@ fn unrelated_malformed_preferences_are_still_rejected() {
     assert!(UiState::from_preferences_json(br#"{"uiScale":"invalid","docking":false}"#).is_err());
     assert!(UiState::from_preferences_json(br#"{"customWorkspaces":false}"#).is_err());
 }
+
+/// Export items hidden before they moved under File › Export stay hidden, in the preferences and in a saved workspace.
+#[test]
+fn legacy_hidden_export_items_keep_hiding_under_the_export_submenu() {
+    let saved = json!({
+        "hiddenMenuItems": ["File/Export PDF…", "File/Place…", "File/Export/Export HTML…"],
+        "customWorkspaces": [{"name": "Old", "hiddenMenuItems": ["File/Export PDF…"]}],
+    });
+    let ui = UiState::from_preferences_json(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let want = vec!["File/Export/Export PDF…".to_string(), "File/Place…".into(), "File/Export/Export HTML…".into()];
+    assert_eq!(ui.hidden_menu_items, want);
+    assert_eq!(ui.custom_workspaces[0].hidden_menu_items, Some(vec!["File/Export/Export PDF…".to_string()]));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
+    app.ui = ui;
+    app.ui.custom_workspaces[0].hidden_menu_items = Some(vec!["File/Export PDF…".into()]);
+    app.run("window.workspace", json!({"name": "Old"})).unwrap();
+    assert_eq!(app.ui.hidden_menu_items, ["File/Export/Export PDF…"]);
+}

@@ -282,6 +282,25 @@ fn recent_menu_items(app: &mut DesignApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Hidden-item keys saved before the format exports moved under File › Export (`File/Export PDF…`)
+/// name the item by its new key (`File/Export/Export PDF…`). Keys that name no such item stay as they are;
+/// a key already migrated is not listed twice.
+pub fn migrate_hidden_menu_items(keys: &mut Vec<String>) {
+    const EXPORT: &str = "File/Export";
+    let moved: Vec<String> = all_menu_items().into_iter().filter(|(menu, _)| menu == EXPORT).map(|(_, label)| label).collect();
+    let mut migrated: Vec<String> = Vec::with_capacity(keys.len());
+    for key in keys.drain(..) {
+        let key = match key.strip_prefix("File/") {
+            Some(label) if moved.iter().any(|m| m == label) => menu_key(EXPORT, label),
+            _ => key,
+        };
+        if !migrated.contains(&key) {
+            migrated.push(key);
+        }
+    }
+    *keys = migrated;
+}
+
 /// Every menu item as (menu path, label), for Edit › Menus.
 pub fn all_menu_items() -> Vec<(String, String)> {
     fn walk(items: &[Item], path: &str, out: &mut Vec<(String, String)>) {

@@ -35,6 +35,10 @@ impl UiState {
         }
         let mut ui: UiState = serde_json::from_value(saved)?;
         clear_stale_open_panels(&mut ui);
+        crate::menus::migrate_hidden_menu_items(&mut ui.hidden_menu_items);
+        for hidden in ui.custom_workspaces.iter_mut().filter_map(|w| w.hidden_menu_items.as_mut()) {
+            crate::menus::migrate_hidden_menu_items(hidden);
+        }
         intact &= migrate(&mut ui.docking, &mut ui.floating, &ui.docking_hidden, ui.dock_expanded, ui.icon_groups.as_deref());
         for workspace in &mut ui.custom_workspaces {
             let SavedWorkspace { docking, floating, docking_hidden, dock_expanded, icon_groups, .. } = workspace;

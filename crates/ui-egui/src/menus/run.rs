@@ -1103,7 +1103,8 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             crate::panel_docking::forget_panels(app);
             let name = p.get("name").and_then(Value::as_str).unwrap_or("Essentials");
             if let Some(w) = app.ui.custom_workspaces.iter().find(|w| w.name == name).cloned() {
-                if let Some(hidden) = w.hidden_menu_items {
+                if let Some(mut hidden) = w.hidden_menu_items {
+                    super::migrate_hidden_menu_items(&mut hidden);
                     app.ui.hidden_menu_items = hidden;
                 }
                 if w.keep_panels {
