@@ -11522,6 +11522,56 @@ fn text_after_a_spanning_paragraph_flows_below_it() {
 }
 
 #[test]
+fn a_footnote_at_the_frame_bottom_preserves_balance_above_a_spanning_heading() {
+    // Eight words fit per column line, with room for the reference on the last line.
+    let body = ["xxxx"; 80].join(" ");
+    let text = format!("{body}\nHeading\nAfter");
+    let mut d = Document::new(&NewDocument::default());
+    let rect = Rect::new(0.0, 0.0, 520.0, 700.0);
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, d.default_layer(), &text, ParaFormat::default()).unwrap();
+    let options = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+    options.columns = 2;
+    options.gutter = 20.0;
+    let st = d.story_mut(sid).unwrap();
+    st.paras[1].para.span_columns = Some(SpanColumns::Span(0));
+    st.format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("JetBrains Mono".into());
+        f.over.size = Some(10.0);
+        f.over.leading = Some(designcraft_doc::Leading::Points(15.0));
+    });
+
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    let layout = |d: &Document| compose_with_db(d, d.story(sid).unwrap(), &frame_specs(d, sid), &ComposeOptions::default(), &db);
+    let counts = |cs: &ComposedStory| {
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        assert_span_layout(ft, 1);
+        [0, 1].map(|c| ft.lines.iter().filter(|l| l.para == 0 && l.column == c).count())
+    };
+    let plain = counts(&layout(&d));
+    assert_eq!(plain, [5, 5]);
+
+    d.story_mut(sid).unwrap().insert_note(body.len(), "Short note.", ParaFormat::default()).unwrap();
+    let noted = layout(&d);
+    let ft = &noted.frames[0];
+    assert_eq!(ft.notes.len(), 1);
+    assert_eq!(ft.notes[0].column, 1);
+    assert!((ft.notes[0].rect.y1 - ft.columns[1].y1).abs() < 1e-6);
+    assert_eq!(counts(&noted), plain, "the note belongs at the frame bottom, well below the heading");
+
+    // With just too little room for the heading above the second column's note,
+    // the heading must move on even though the first column has room.
+    let heading = ft.lines.iter().find(|l| l.para == 1).unwrap();
+    let mut frames = frame_specs(&d, sid);
+    frames[0].area.y1 = heading.baseline + heading.descent + ft.notes[0].rect.height() + d.footnote_options.space_before - 1.0;
+    let tight = compose_with_db(&d, d.story(sid).unwrap(), &frames, &ComposeOptions::default(), &db);
+    assert!(tight.is_overset());
+    assert_eq!(tight.frames[0].notes.len(), 1);
+    assert!(tight.frames[0].lines.iter().all(|l| l.para == 0));
+}
+
+#[test]
 fn spanning_heading_kept_with_next_and_spanning_two_of_three_columns() {
     let (mut d, sid, _, h) = span_doc(2, 3, Rect::new(0.0, 0.0, 540.0, 300.0));
     d.story_mut(sid).unwrap().paras[h].para.keep_with_next = Some(2);
