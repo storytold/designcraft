@@ -280,3 +280,44 @@ fn a_pasted_reference_stays_where_references_go() {
     let note = cell_text(&s, body, note);
     assert!(note.contains("See .") && !note.contains(XREF_MARK), "in a footnote: {note:?}");
 }
+
+/// A reference too long for its line links on every line it shows on, and on no other.
+#[test]
+fn the_pdf_links_every_line_of_a_wrapped_reference() {
+    const LONG: &str = "Quarterly results for the northern and southern regions, with a comparison to the year before and the outlook for the next";
+    // The line before the reference ends where the reference starts.
+    let lead = "Compare\u{2028}";
+    for in_cell in [false, true] {
+        let (mut s, f) = fixture(false);
+        let spread = s.doc().unwrap().doc.page_loc(2).unwrap().0;
+        run(&mut s, "frame.create", &json!({"spread": spread, "rect": [72, 220, 540, 400], "content": "text", "text": LONG}));
+        let (sid, cell) = if in_cell {
+            (f.sid, Some(f.cell))
+        } else {
+            let r = run(&mut s, "frame.create", &json!({"rect": [72, 420, 200, 700], "content": "text", "text": "."}));
+            (StoryId(r["story"].as_u64().unwrap()), None)
+        };
+        caret(&mut s, sid, cell, 0);
+        run(&mut s, "text.insert", &json!({"text": lead, "raw": true}));
+        run(&mut s, "xref.insert", &json!({"paragraph": LONG, "format": "Full Paragraph"}));
+
+        let d = s.doc().unwrap().doc.clone();
+        let at = d.text_story(sid, cell).unwrap().text.find(XREF_MARK).unwrap();
+        let cs = s.cache.get(&d, sid, None);
+        let frames = match cell {
+            Some(c) => find_cell_placed(&cs, c.table, c.row, c.col).unwrap().cell.text.frames.clone(),
+            None => cs.frames.clone(),
+        };
+        let lines: Vec<_> = frames.iter().flat_map(|ft| &ft.lines).collect();
+        let shows = |l: &&&designcraft_compose::Line| l.glyphs.iter().any(|g| g.byte == at && g.visible && g.adv > 0.0);
+        let on = lines.iter().filter(shows).count();
+        assert!(on > 2 && on < lines.len(), "the reference wraps, after a line without it: {on} of {}", lines.len());
+
+        let r = run(&mut s, "file.exportPdf", &json!({}));
+        let mut found = links(base64_decode(r["base64"].as_str().unwrap()));
+        assert_eq!(found.len(), on, "one link for each line (in a cell: {in_cell}): {found:?}");
+        found.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+        assert!(found.iter().all(|l| l.2 == found[0].2), "all go to the destination's page: {found:?}");
+        assert!(found.windows(2).all(|w| w[0].1[1] < w[1].1[1]), "each on its own line: {found:?}");
+    }
+}

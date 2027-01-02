@@ -175,7 +175,9 @@ fn cell_rects(ft: &FrameText, cell: CellAddr, range: &std::ops::Range<usize>) ->
 fn line_rects(cs: &ComposedStory, ft: &FrameText, range: &std::ops::Range<usize>) -> Vec<Rect> {
     let mut out = Vec::new();
     for l in &ft.lines {
-        if l.range.end <= range.start || l.range.start >= range.end {
+        // A line ending where the range starts may still show some of it: every glyph of generated text
+        // is at its marker's byte, so each line of a wrapped cross-reference but the last ends there.
+        if l.range.end < range.start || l.range.start >= range.end {
             continue;
         }
         // Every glyph the source's characters produced, not only the ones that own
