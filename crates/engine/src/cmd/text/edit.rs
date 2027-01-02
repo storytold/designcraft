@@ -170,8 +170,17 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         if tracking && t.cell.is_none() {
-            // Track Changes: the replaced text is marked deleted, the typing inserted after it.
+            // Track Changes: the replaced text is marked deleted, the typing inserted after it. Whole
+            // paragraphs replaced are the exception: the typing goes in before them, in the first
+            // one's paragraph, so accepting the deletion leaves it that paragraph's format while a
+            // deletion of whole paragraphs on its own leaves the next paragraph its own
+            // (`Story::delete`).
+            let whole = !text.is_empty()
+                && st.text.get(r.clone()).is_some_and(|t| t.ends_with('\n'))
+                && st.text.get(..r.start).is_some_and(|t| t.is_empty() || t.ends_with('\n'))
+                && st.table_at(r.start).is_none();
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone(), !text.is_empty());
+            let at = if whole { r.start } else { at };
             reserve_command_text(st, text.len())?;
             let mut fmt = st.insert_format_at(at).clone();
             if let Some(f) = &typing {
