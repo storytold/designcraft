@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use designcraft_doc::{
-    Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel,
+    Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, HyperlinkSource, Selection, SourceStatus, StoryId,
+    TextSel,
 };
 use serde_json::{Value, json};
 
@@ -2066,6 +2067,142 @@ fn thread_order_of_frames_anchored_in_cells(first_in_first_cell: bool) {
     let expected = vec![maps.items[&ItemId(a)], maps.items[&ItemId(b)]];
     assert_eq!(dst.story(copy).unwrap().frames, expected, "the copy's frames keep the thread order ({first_in_first_cell})");
     dst.check().unwrap();
+}
+
+/// The story of the text frame `created` (a `frame.create` result).
+fn story_of(s: &Session, created: &Value) -> StoryId {
+    let id = designcraft_doc::ItemId(created["id"].as_u64().unwrap());
+    s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story
+}
+
+/// A one-page template: a text frame with `text`, whose word `site` links to `https://example.org`, and a small frame
+/// below it. Three records fit on a page. Gives the text's story and the small frame's id.
+fn linked_template(s: &mut Session, csv: &str, text: &str) -> (StoryId, u64) {
+    new_doc(s, 1);
+    select_csv(s, csv);
+    let created = text_frame(s, [36.0, 36.0, 300.0, 96.0], text, None);
+    let story = story_of(s, &created);
+    let at = text.find("site").unwrap();
+    exec(s, "text.select", json!({"story": story.0, "anchor": at, "focus": at + 4}));
+    exec(s, "hyperlink.create", json!({"url": "https://example.org"}));
+    let frame = exec(s, "frame.create", json!({"rect": [36, 100, 100, 120]}))["id"].as_u64().unwrap();
+    (story, frame)
+}
+
+/// Each hyperlink as what it is on (its words and the last line of their text, or `frame`) and where it goes, sorted.
+fn links(s: &Session) -> Vec<(String, String)> {
+    let doc = &s.doc().unwrap().doc;
+    doc.check().unwrap();
+    let ids: std::collections::HashSet<u64> = doc.hyperlinks.iter().map(|h| h.id).collect();
+    assert_eq!(ids.len(), doc.hyperlinks.len(), "every link has an id of its own");
+    let on = |source: &HyperlinkSource| match source {
+        HyperlinkSource::Text { story, start, end } => {
+            let text = &doc.story(*story).unwrap().text;
+            format!("{} of {}", &text[*start..*end], text.lines().last().unwrap())
+        }
+        HyperlinkSource::Item { id } => doc.item(*id).map(|_| "frame".to_string()).unwrap(),
+    };
+    let mut out: Vec<_> = doc.hyperlinks.iter().map(|h| (on(&h.source), h.dest.label())).collect();
+    out.sort();
+    out
+}
+
+/// The frames with a hyperlink, in the order they were made, with their links' destinations.
+fn frame_links(s: &Session) -> std::collections::BTreeMap<designcraft_doc::ItemId, Vec<HyperlinkDest>> {
+    let mut out = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for h in &s.doc().unwrap().doc.hyperlinks {
+        if let HyperlinkSource::Item { id } = h.source {
+            out.entry(id).or_default().push(h.dest.clone());
+        }
+    }
+    out
+}
+
+/// The links a merge of [`linked_template`] for Ada, Grace and Linus has on `site`, one in each record's text.
+fn site_links() -> Vec<(String, String)> {
+    ["Ada", "Grace", "Linus"].map(|name| (format!("site of {name}"), "https://example.org".to_string())).to_vec()
+}
+
+#[test]
+fn every_merged_record_keeps_the_hyperlinks_of_the_template() {
+    for per_page in ["single", "multiple"] {
+        let mut s = Session::new();
+        let (_, frame) = linked_template(&mut s, "Name\nAda\nGrace\nLinus\n", "see our site\n<<Name>>");
+        exec(&mut s, "hyperlink.create", json!({"ids": [frame], "url": "https://example.com/box"}));
+        exec(&mut s, "data.merge", json!({"perPage": per_page}));
+        let mut want = vec![("frame".to_string(), "https://example.com/box".to_string()); 3];
+        want.extend(site_links());
+        assert_eq!(links(&s), want, "{per_page}");
+        assert_eq!(frame_links(&s).len(), 3, "{per_page}: each record's own frame");
+    }
+}
+
+/// As Duplicate and Paste do within a document: a link to an anchor that was copied too goes to the copy's, and so does
+/// a cross-reference; a link to a page stays on that page.
+#[test]
+fn a_merged_record_links_to_its_own_anchor_and_to_the_page_the_template_names() {
+    for per_page in ["single", "multiple"] {
+        let mut s = Session::new();
+        let (story, frame) = linked_template(&mut s, "Name\nAda\nGrace\nLinus\n", "our site \n<<Name>>");
+        let caret = json!({"story": story.0, "anchor": 9, "focus": 9});
+        exec(&mut s, "text.select", caret.clone());
+        let anchor = exec(&mut s, "anchor.create", json!({"name": "here"}))["id"].as_u64().unwrap();
+        exec(&mut s, "text.select", caret);
+        exec(&mut s, "xref.insert", json!({"anchor": anchor}));
+        exec(&mut s, "hyperlink.create", json!({"ids": [frame], "anchor": anchor}));
+        exec(&mut s, "hyperlink.create", json!({"ids": [frame], "page": 1}));
+        exec(&mut s, "data.merge", json!({"perPage": per_page}));
+        let doc = &s.doc().unwrap().doc;
+        doc.check().unwrap();
+        // Stories and frames are both made record by record, so they pair up in order.
+        let anchors: Vec<u64> = doc.stories.values().map(|st| st.anchors[0].id).collect();
+        assert_eq!(anchors.iter().collect::<std::collections::HashSet<_>>().len(), 3, "{per_page}: each record has its own anchor");
+        let want: Vec<_> = anchors.iter().map(|a| vec![HyperlinkDest::Anchor(*a), HyperlinkDest::Page(0)]).collect();
+        assert_eq!(frame_links(&s).into_values().collect::<Vec<_>>(), want, "{per_page}");
+        assert_eq!(doc.stories.values().map(|st| st.xrefs[0].target).collect::<Vec<_>>(), anchors, "{per_page}");
+    }
+}
+
+/// A Go To Destination button of a later record goes to that record's own anchor; the first record is the template's.
+#[test]
+fn a_merged_records_button_goes_to_its_own_anchor() {
+    for per_page in ["single", "multiple"] {
+        let mut s = Session::new();
+        let (story, frame) = linked_template(&mut s, "Name\nAda\nGrace\nLinus\n", "our site \n<<Name>>");
+        exec(&mut s, "text.select", json!({"story": story.0, "anchor": 9, "focus": 9}));
+        let anchor = exec(&mut s, "anchor.create", json!({"name": "here"}))["id"].as_u64().unwrap();
+        exec(&mut s, "button.set", json!({"ids": [frame], "action": "destination", "anchor": anchor}));
+        exec(&mut s, "data.merge", json!({"perPage": per_page}));
+        let doc = &s.doc().unwrap().doc;
+        doc.check().unwrap();
+        // Stories and frames are both made record by record, so they pair up in order.
+        let anchors: Vec<u64> = doc.stories.values().map(|st| st.anchors[0].id).collect();
+        let mut buttons = std::collections::BTreeMap::new();
+        for it in doc.spreads.iter().flat_map(|sp| &sp.items) {
+            for entry in it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions) {
+                if let designcraft_doc::ButtonAction::GoToDestination { anchor, .. } = &entry.action {
+                    buttons.insert(it.id, *anchor);
+                }
+            }
+        }
+        assert_eq!(buttons.values().copied().collect::<Vec<_>>(), anchors, "{per_page}: each button names its own record's anchor");
+        assert_eq!(buttons.get(&designcraft_doc::ItemId(frame)), Some(&anchor), "{per_page}: the first record is unchanged");
+        assert_eq!(anchors.iter().collect::<std::collections::HashSet<_>>().len(), 3, "{per_page}: each record has its own anchor");
+    }
+}
+
+#[test]
+fn a_hyperlink_field_makes_one_link_per_record_beside_the_links_of_the_template() {
+    for per_page in ["single", "multiple"] {
+        let mut s = Session::new();
+        let csv = "Name,Link\nAda,https://example.com/ada\nGrace,https://example.com/grace\nLinus,https://example.com/linus\n";
+        let (_, frame) = linked_template(&mut s, csv, "see our site\n<<Name>>");
+        exec(&mut s, "data.placeholder.add", json!({"field": "Link", "role": "hyperlink", "item": frame}));
+        exec(&mut s, "data.merge", json!({"perPage": per_page}));
+        let mut want = ["ada", "grace", "linus"].map(|name| ("frame".to_string(), format!("https://example.com/{name}"))).to_vec();
+        want.extend(site_links());
+        assert_eq!(links(&s), want, "{per_page}");
+    }
 }
 
 /// A record previewed into an image placeholder whose frame wraps with an Alpha Channel contour

@@ -2015,11 +2015,16 @@ fn renumber_in(
 /// [`MAX_COPY_DEPTH`]: the tables below that keep their ids, and the copy must not be used.
 #[must_use = "false means the copy is incomplete and must not be inserted"]
 fn renumber_marks(dst: &mut Document, st: &mut Story) -> bool {
+    renumber_anchors(st);
+    renumber_tables(dst, st, 0)
+}
+
+/// Give the text anchors of `st`, a new copy of a story, ids of their own, made from the story's id.
+pub(in crate::cmd) fn renumber_anchors(st: &mut Story) {
     let base = st.id.0 << 24;
     for (k, a) in (1..).zip(st.anchors.iter_mut()) {
         Arc::make_mut(a).id = base + k;
     }
-    renumber_tables(dst, st, 0)
 }
 
 /// Point the cross-references in the story copies in `dst` that `stories` maps at the copies of their destinations
@@ -2032,7 +2037,7 @@ pub(crate) fn retarget_copied_xrefs(dst: &mut Document, src: &Document, stories:
 }
 
 /// The anchor ids of the stories of `src` that `stories` maps, each to the id of its copy's anchor in `dst`.
-fn copied_anchors(dst: &Document, src: &Document, stories: &HashMap<StoryId, StoryId>) -> HashMap<u64, u64> {
+pub(in crate::cmd) fn copied_anchors(dst: &Document, src: &Document, stories: &HashMap<StoryId, StoryId>) -> HashMap<u64, u64> {
     let mut anchors = HashMap::new();
     for (old, new) in stories {
         if let (Some(o), Some(n)) = (src.story(*old), dst.story(*new)) {
