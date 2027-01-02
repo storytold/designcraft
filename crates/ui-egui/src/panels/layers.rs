@@ -168,8 +168,10 @@ fn update(app: &mut DesignApp) -> Option<DocKey> {
     }
     picked.settle(|id| st.doc.layer(*id).is_some());
     let last = app.layers_view.model.as_deref();
-    if !last.is_some_and(|last| last.shows(&st.doc, spread, active, selected, picked.keys(), &view.open)) {
-        let model = LayersModel::new(last, st.doc.clone(), spread, active, selected.clone(), picked.keys().to_vec(), view.open.clone());
+    let word = crate::i18n::tr(&app.ui.language, "Nonprinting");
+    if !last.is_some_and(|last| last.nonprinting_word == word && last.shows(&st.doc, spread, active, selected, picked.keys(), &view.open)) {
+        let mut model = LayersModel::new(last, st.doc.clone(), spread, active, selected.clone(), picked.keys().to_vec(), view.open.clone());
+        model.nonprinting_word = word.to_owned();
         match &mut app.layers_view.model {
             Some(held) => **held = model,
             none => *none = Some(Tracked::new(model)),
@@ -1127,6 +1129,36 @@ mod framework_tests {
         assert_eq!(order, [x, a], "X is behind A");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_ne!(layer_of(&h, x), l1, "one undo step");
+    }
+
+    #[test]
+    fn rows_that_do_not_print_say_so_with_everything_inside_them() {
+        let mut app = app();
+        let ids = ["A", "B", "C"].map(|label| {
+            let id = frame(&mut app);
+            name(&mut app, id, label);
+            id
+        });
+        let layer = app.session.active().unwrap().doc.item(ids[0]).unwrap().layer;
+        let group = ItemId(app.run("object.group", json!({"ids": [ids[0].0, ids[1].0]})).unwrap()["id"].as_u64().unwrap());
+        name(&mut app, group, "Pair");
+        app.run("layer.new", json!({"name": "Art"})).unwrap();
+        app.run("selection.set", json!({"ids": [ids[2].0]})).unwrap();
+        let mut h = open(app);
+        let at = center(&h, "Expand Pair");
+        click_at(&mut h, at);
+        let marked = |h: &Window| -> Vec<&str> {
+            let says_so =
+                |label: &&str| h.query_all_by_label(label).any(|n| n.accesskit_node().description().is_some_and(|d| d.contains("Nonprinting")));
+            ["Art", "Layer 1", "Pair", "A", "B", "C"].into_iter().filter(says_so).collect()
+        };
+        assert_eq!(marked(&h), Vec::<&str>::new());
+        h.state_mut().run("object.attributes", json!({"ids": [group.0], "nonprinting": true})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(marked(&h), ["Pair", "A", "B"]);
+        h.state_mut().run("layer.set", json!({"id": layer.0, "printable": false})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(marked(&h), ["Layer 1", "Pair", "A", "B", "C"]);
     }
 
     #[test]

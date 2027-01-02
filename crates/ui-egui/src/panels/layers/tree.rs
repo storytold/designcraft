@@ -100,6 +100,8 @@ pub(super) struct LayersModel {
     marked: Arc<HashSet<LayerKey>>,
     /// The layers and groups the user opened or closed. A layer nobody touched is open while it is the active one.
     pub(super) open: HashMap<LayerKey, bool>,
+    /// What a row the export leaves out says to a screen reader, in the app's language.
+    pub(super) nonprinting_word: String,
 }
 
 impl LayersModel {
@@ -118,7 +120,18 @@ impl LayersModel {
             Some(last) if Arc::ptr_eq(&last.doc, &doc) && last.spread == spread => Arc::clone(&last.index),
             _ => Arc::new(SpreadIndex::of(&doc, spread)),
         };
-        let mut model = LayersModel { doc, spread, index, active, selected, picked, rows: Vec::new(), marked: Arc::default(), open };
+        let mut model = LayersModel {
+            doc,
+            spread,
+            index,
+            active,
+            selected,
+            picked,
+            rows: Vec::new(),
+            marked: Arc::default(),
+            open,
+            nonprinting_word: String::new(),
+        };
         model.marked = match last {
             Some(last) if Arc::ptr_eq(&last.index, &model.index) && last.selected == model.selected => Arc::clone(&last.marked),
             _ => Arc::new(model.marks()),
@@ -217,6 +230,15 @@ impl LayersModel {
         self.doc.layer(layer).is_some_and(|layer| mods.cmd || (layer.visible && !layer.locked))
     }
 
+    /// Whether the export leaves the row out: a nonprinting layer or object, or anything inside one.
+    fn nonprinting(&self, row: LayerKey) -> bool {
+        let marked = |row: LayerKey| match row {
+            LayerKey::Layer(id) => self.doc.layer(id).is_some_and(|layer| !layer.printable),
+            LayerKey::Object(id) => self.index.nodes.get(&id).is_some_and(|node| node.item.nonprinting),
+        };
+        marked(row) || self.ancestors(row).any(marked)
+    }
+
     /// Every row that can open.
     pub(super) fn groups(&self) -> impl Iterator<Item = LayerKey> + '_ {
         let groups = self.index.nodes.iter().filter(|(_, node)| !members(&node.item).is_empty()).map(|(id, _)| LayerKey::Object(*id));
@@ -284,6 +306,10 @@ impl LayerTree for LayersModel {
             }
         };
         info.color = color;
+        if self.nonprinting(*row) {
+            info.italic = true;
+            info.description = Some(self.nonprinting_word.clone());
+        }
         info
     }
 
