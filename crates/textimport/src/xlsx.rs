@@ -22,10 +22,10 @@ pub(crate) fn display(value: craft_xlsx::Value) -> String {
     }
 }
 
-/// The cells of a worksheet with their shown text, for [`records`]. A blank cell is kept, and
-/// counted against `max_cells`, only while its row can still be the header row (no cell of an
-/// earlier row read yet): formulas filled down a whole column leave a million blank cells that say
-/// nothing about a record.
+/// The cells of a worksheet with their shown text, for [`records`]: the one named `wanted`, or the
+/// first. A blank cell is kept, and counted against `max_cells`, only while its row can still be the
+/// header row (no cell of an earlier row read yet): formulas filled down a whole column leave a
+/// million blank cells that say nothing about a record.
 fn sheet_cells(
     bytes: &[u8],
     wanted: Option<&str>,
@@ -34,9 +34,10 @@ fn sheet_cells(
 ) -> Result<(Vec<(usize, usize, String)>, bool, Vec<String>), ImportError> {
     let mut package = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(|e| ImportError::Corrupt(e.to_string()))?;
     let workbook = package.workbook().map_err(|e| ImportError::Corrupt(e.to_string()))?;
+    let mut worksheets = workbook.sheets.iter().filter(|sheet| is_worksheet(sheet));
     let entry = match wanted {
-        Some(name) => workbook.sheets.iter().find(|sheet| sheet.name == name),
-        None => workbook.sheets.first(),
+        Some(name) => worksheets.find(|sheet| sheet.name == name),
+        None => worksheets.next(),
     }
     .ok_or_else(|| ImportError::Corrupt(wanted.map_or("the workbook has no sheets".into(), |name| format!("no worksheet \"{name}\""))))?;
     let date_1904 = workbook.date_1904;
@@ -878,6 +879,67 @@ mod tests {
         assert_eq!(crate::import("b.xlsm", &damaged).unwrap().story, crate::import("b.xlsm", &whole).unwrap().story);
         assert_eq!(crate::sheets("b.xlsm", &damaged).unwrap(), crate::sheets("b.xlsm", &whole).unwrap());
         assert_eq!(records(&damaged, None).unwrap(), records(&whole, None).unwrap());
+    }
+
+    /// A workbook whose first sheet is the macro sheet "Steps", then, with `people`, the worksheet
+    /// "People" holding [`PEOPLE`].
+    fn macro_sheet_first(people: bool) -> Vec<u8> {
+        const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
+        const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        const WORKSHEET: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+        let (sheet_type, sheet_entry, sheet_rel) = if people {
+            (
+                format!(r#"<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{WORKSHEET}"/>"#),
+                r#"<sheet name="People" sheetId="2" r:id="rId2"/>"#,
+                format!(r#"<Relationship Id="rId2" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/>"#),
+            )
+        } else {
+            (String::new(), "", String::new())
+        };
+        let types = format!(
+            r#"<Types xmlns="{PKG}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/><Override PartName="/xl/macrosheets/sheet1.xml" ContentType="application/vnd.ms-excel.macrosheet+xml"/>{sheet_type}</Types>"#
+        );
+        let root = format!(
+            r#"<Relationships xmlns="{PKG}/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+        );
+        let workbook = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="Steps" sheetId="1" r:id="rId1"/>{sheet_entry}</sheets></workbook>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{PKG}/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet" Target="macrosheets/sheet1.xml"/>{sheet_rel}</Relationships>"#
+        );
+        let steps = format!(
+            r#"<xm:macrosheet xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>macro step</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>macro stop</t></is></c></row></sheetData></xm:macrosheet>"#
+        );
+        let worksheet = format!(r#"<worksheet xmlns="{MAIN}">{PEOPLE}</worksheet>"#);
+        let mut parts = vec![
+            ("[Content_Types].xml", types.as_str()),
+            ("_rels/.rels", root.as_str()),
+            ("xl/workbook.xml", workbook.as_str()),
+            ("xl/_rels/workbook.xml.rels", rels.as_str()),
+            ("xl/macrosheets/sheet1.xml", steps.as_str()),
+        ];
+        if people {
+            parts.push(("xl/worksheets/sheet1.xml", worksheet.as_str()));
+        }
+        sheets(&parts)
+    }
+
+    /// A macro sheet is never a data source, listed first, named or alone: records come from the
+    /// worksheet that Place puts on the page, or the workbook is refused.
+    #[test]
+    fn a_macro_sheet_is_not_read_as_records() {
+        let (plain, mixed) = (one_sheet(PEOPLE, false), macro_sheet_first(true));
+        assert_eq!(crate::import("b.xlsm", &mixed).unwrap().story, crate::import("b.xlsx", &plain).unwrap().story);
+        let want = records(&plain, None).unwrap();
+        assert_eq!(records(&mixed, Some("People")).unwrap(), want);
+        let first = records(&mixed, None).unwrap();
+        assert!(!first.iter().flatten().any(|text| text.contains("macro")), "the macro sheet was read: {first:?}");
+        assert_eq!(first, want);
+        let named = records(&mixed, Some("Steps")).expect_err("a macro sheet is not a worksheet to name");
+        assert!(named.to_string().contains("Steps"), "the error names the sheet: {named}");
+        assert!(records(&macro_sheet_first(false), None).is_err(), "a workbook of macro sheets alone has no records");
     }
 
     /// Formulas filled down whole columns leave blank cells to the last row of the grid: the
