@@ -11,6 +11,7 @@ mod booklet;
 mod flatten;
 mod formats;
 mod hidden;
+mod hyperlinks;
 pub use hidden::image_page;
 pub(crate) use hidden::{ONLY_HIDDEN, visible_options, with_skipped};
 mod images;
@@ -47,3 +48,6 @@ mod text_tests;
 
 #[cfg(test)]
 mod linked_tests;
+
+#[cfg(test)]
+mod hyperlink_tests;

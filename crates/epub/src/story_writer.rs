@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
 use designcraft_doc::numbering::ListCounters;
-use designcraft_doc::{AssetId, ListType, XREF_MARK};
+use designcraft_doc::{ANCHOR_MARK, AssetId, ListType, XREF_MARK};
 
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
 use super::css::{char_classes, export_mapping, override_css, para_classes};
@@ -135,6 +135,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     /// Whether the markup written next inherits a right-to-left direction (it is inside a
     /// right-to-left table), so left-to-right content must say so.
     rtl_context: bool,
+    /// The hyperlinks on the stories' text.
+    pub(crate) links: super::text_links::Links,
 }
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
@@ -160,6 +162,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             targets: XrefTargets::new(doc),
             cell_lists: None,
             rtl_context: false,
+            links: Default::default(),
         }
     }
 
@@ -342,6 +345,16 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         // `Story::object_at` counts them (counted once, at the run's first mark).
         let mut mark: Option<usize> = None;
         for (i, c) in raw.char_indices() {
+            // Links lead to anchors in a story's own text, not to those of its cells and notes.
+            if c == ANCHOR_MARK
+                && depth == 0
+                && let Some(target) = self.links.anchor_target(st.id, a + i)
+            {
+                t.push_str(&run_text(doc, raw.get(seg_start..i).unwrap_or_default(), &mut self.generated_bytes));
+                seg_start = i + c.len_utf8();
+                t.push_str(&target);
+                continue;
+            }
             if c != FOOTNOTE_REF && c != ENDNOTE_REF && c != OBJECT_MARK && c != XREF_MARK {
                 continue;
             }
@@ -383,6 +396,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         after: &mut String,
     ) {
         let doc = self.doc;
+        // The hyperlink whose `<a>` is open: it goes around the runs, and ends with the paragraph.
+        let mut open = None;
         let first = runs.partition_point(|(rr, _)| rr.end <= para.start);
         for (rr, f) in runs.iter().skip(first).take_while(|(rr, _)| rr.start < para.end).map(|(rr, f)| (rr.clone(), *f)) {
             let a = rr.start.max(para.start);
@@ -394,8 +409,6 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             if doc.hides_run(base, f) {
                 continue;
             }
-            let Some(raw) = st.text.get(a..b) else { continue };
-            let t = self.run_markup(st, xrefs, raw, a, depth, after);
             let (ctag, cls) = if f.style != story::NO_CHAR_STYLE {
                 let (tag, class) = export_mapping(&doc.styles, &f.style, true, &self.cc);
                 (tag, format!(" class=\"{}\"", xml_attr(&class)))
@@ -404,12 +417,20 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             };
             let style = override_css(doc, &f.style, &f.over);
             let style_attr = if style.is_empty() { String::new() } else { format!(" style=\"{}\"", xml_attr(&style)) };
-            if cls.is_empty() && style_attr.is_empty() {
-                out.push_str(&t);
-            } else {
-                let _ = write!(out, "<{ctag}{cls}{style_attr}>{t}</{ctag}>");
+            // Hyperlinks are on a story's own text, not on that of its cells and notes.
+            let pieces = if depth == 0 { self.links.pieces(st, a..b) } else { vec![(a..b, None)] };
+            for (piece, link) in pieces {
+                let Some(raw) = st.text.get(piece.clone()) else { continue };
+                let t = self.run_markup(st, xrefs, raw, piece.start, depth, after);
+                self.links.switch(st.id, &mut open, link, &t, out);
+                if cls.is_empty() && style_attr.is_empty() {
+                    out.push_str(&t);
+                } else {
+                    let _ = write!(out, "<{ctag}{cls}{style_attr}>{t}</{ctag}>");
+                }
             }
         }
+        self.links.switch(st.id, &mut open, None, "", out);
     }
 
     /// An anchored object where it is anchored: its graphics in the text, an above-line object as
@@ -678,7 +699,9 @@ fn run_text(doc: &Document, raw: &str, left: &mut usize) -> String {
 /// One story as XHTML: paragraphs, tables, and each footnote after the paragraph that refers to
 /// it. Endnote references link to the endnotes section that the full export ends with.
 pub fn story_html(doc: &Document, sid: StoryId) -> String {
-    StoryWriter::new(doc, true, None).story(sid, None)
+    let mut writer = StoryWriter::new(doc, true, None);
+    writer.links = super::text_links::Links::new(doc, &[Block::Story(sid)], false);
+    writer.story(sid, None)
 }
 
 /// Assets [`StoryWriter::graphic`] reads for `it`: its graphic asset and a media frame's poster.

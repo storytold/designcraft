@@ -19,7 +19,7 @@ use crate::{DocState, Result, Session};
 const ACTION_PARAMS: [&str; 12] = ["page", "zoom", "url", "anchor", "document", "anchorName", "targets", "object", "state", "wrap", "path", "view"];
 
 /// From this many issues of one export on, the export gives one warning with the count.
-const COLLAPSE_WARNINGS_AT: usize = 10;
+pub(crate) const COLLAPSE_WARNINGS_AT: usize = 10;
 
 /// One action of each kind, in the order Add Action lists them: what `button.actionKinds` reads
 /// `supported()` from.
