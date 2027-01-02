@@ -1794,7 +1794,7 @@ How to read an entry:
 **Create Frame**
 
 ```text
-{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style
+{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, runs?: [{text: string, style?: character style name, attrs?: type.char attributes}] (instead of text, implies content: text), caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style
 ```
 
 ### `frame.grid`

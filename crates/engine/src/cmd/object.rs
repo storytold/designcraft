@@ -87,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Frame",
             [],
             None,
-            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style",
+            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, runs?: [{text: string, style?: character style name, attrs?: type.char attributes}] (instead of text, implies content: text), caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style",
             has_doc,
             frame_create
         ),
@@ -1190,13 +1190,61 @@ fn new_object_colors(d: &designcraft_doc::Document, it: &mut Item) {
     it.stroke = st;
 }
 
+/// Join the runs before creating the frame so paragraph styles and the caret see the whole story.
+/// Only formatted ranges need a piece. The other text keeps the story's default character format.
+fn frame_runs(doc: &Document, runs: &Value, text: &mut String) -> Result<Vec<(std::ops::Range<usize>, designcraft_doc::CharFormat)>> {
+    const CMD: &str = "frame.create";
+    let runs = runs.as_array().ok_or_else(|| bad(CMD, "runs must be an array"))?;
+    let mut pieces = Vec::new();
+    let mut after_cr = false;
+    for (i, run) in runs.iter().enumerate() {
+        crate::check_keys(CMD, "{text, style?, attrs?}", run)?;
+        let raw = str_param(run, "text").ok_or_else(|| bad(CMD, format!("runs[{i}].text must be a string")))?;
+        let mut format = designcraft_doc::CharFormat::default();
+        if let Some(style) = run.get("style") {
+            let name = style.as_str().ok_or_else(|| bad(CMD, format!("runs[{i}].style must be a character style name")))?;
+            if doc.styles.char_style(name).is_none() {
+                return Err(bad(CMD, format!("runs[{i}]: no character style `{name}`")));
+            }
+            format.style = name.to_string();
+        }
+        if let Some(attrs) = run.get("attrs") {
+            let attrs = attrs.as_object().ok_or_else(|| bad(CMD, format!("runs[{i}].attrs must be an object")))?;
+            for (key, value) in attrs {
+                format.over.set_json(key, value).map_err(|e| bad(CMD, format!("runs[{i}].attrs: {e}")))?;
+            }
+            super::text::validate_char_fill(doc, &format.over, CMD)?;
+        }
+        if raw.is_empty() {
+            continue;
+        }
+        // A CR and LF in separate runs still make one paragraph break.
+        let part = if after_cr { raw.strip_prefix('\n').unwrap_or(raw) } else { raw };
+        after_cr = raw.ends_with('\r');
+        let start = text.len();
+        text.push_str(&super::story_line_ends(part));
+        if text.len() > start && (run.get("style").is_some() || run.get("attrs").is_some()) {
+            pieces.push((start..text.len(), format));
+        }
+    }
+    Ok(pieces)
+}
+
 fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
     let rect = rect_param(p, "rect").ok_or_else(|| bad("frame.create", "missing rect"))?;
     let shape = str_param(p, "shape").unwrap_or("rectangle");
-    let content = str_param(p, "content").unwrap_or("graphic");
     let sr = spread_param(p, "frame.create")?;
     let lid = s.doc()?.active_layer;
-    let text = super::text_param(p, "text");
+    let mut text = String::new();
+    let (content, pieces) = if let Some(runs) = p.get("runs") {
+        if p.get("text").is_some() || p.get("content").is_some_and(|c| c != "text") {
+            return Err(bad("frame.create", "runs require a text frame and cannot be combined with text"));
+        }
+        ("text", frame_runs(&s.doc()?.doc, runs, &mut text)?)
+    } else {
+        text = super::text_param(p, "text");
+        (str_param(p, "content").unwrap_or("graphic"), Vec::new())
+    };
     let caret = bool_or(p, "caret", content == "text");
     let vertical = bool_or(p, "vertical", false);
     let sides = p.get("sides").and_then(Value::as_u64).unwrap_or(u64::from(s.prefs.polygon_sides)).clamp(3, 100) as u32;
@@ -1213,6 +1261,10 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
+            if !pieces.is_empty() {
+                let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+                story.format_pieces(&pieces, |f, format| f.clone_from(format));
+            }
             // The default text frame style again on the frame's own shape (its corners follow the
             // shape), and its paragraph styles on the text, as `style.object.apply` gives them.
             let os = d.styles.object_style(&d.styles.default_text_frame).cloned();
@@ -6076,6 +6128,84 @@ fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
         let copies: Vec<u64> = all.iter().skip(ids.len()).map(|i| i.0).collect();
         Ok(json!({"created": copies.len(), "ids": copies}))
     })
+}
+
+#[cfg(test)]
+mod frame_runs_tests {
+    use super::*;
+    use designcraft_doc::{CharFormat, Position};
+
+    #[test]
+    fn styled_runs_make_one_editable_story_and_one_undo_step() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Term", "chars": {"size": 16}})).unwrap();
+        let p = json!({"rect": [36, 36, 400, 160], "runs": [
+            {"text": "كربون ", "style": "Term", "attrs": {"size": 18}},
+            {"text": "CO"},
+            {"text": "2", "attrs": {"position": "subscript"}}
+        ]});
+        crate::check_params("frame.create", &p).unwrap();
+        let made = s.execute("frame.create", &p).unwrap();
+        let sid = StoryId(made["story"].as_u64().unwrap());
+        let state = s.doc().unwrap();
+        let story = &state.doc.stories[&sid];
+        assert_eq!(story.text, "كربون CO2");
+        assert_eq!(state.selection.text.unwrap().focus, story.len());
+        let term = story.format_after(0);
+        assert_eq!((term.style.as_str(), term.over.size), ("Term", Some(18.0)));
+        assert_eq!(story.format_after("كربون ".len()), &CharFormat::default());
+        assert_eq!(story.format_after("كربون CO".len()).over.position, Some(Position::Subscript));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.story(sid).is_none());
+        s.execute("edit.redo", &json!({})).unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, "كربون CO2!");
+    }
+
+    #[test]
+    fn runs_use_story_line_endings_before_measuring_byte_ranges() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let p = json!({"rect": [36, 36, 400, 160], "content": "text", "runs": [
+            {"text": "é\r"}, {"text": ""}, {"text": "\nA\u{b}B"}, {"text": "末", "attrs": {"size": 20}}
+        ]});
+        let made = s.execute("frame.create", &p).unwrap();
+        let story = &s.doc().unwrap().doc.stories[&StoryId(made["story"].as_u64().unwrap())];
+        assert_eq!(story.text, "é\nA\u{2028}B末");
+        assert_eq!(story.paras.len(), 2);
+        assert_eq!(story.format_after("é\nA\u{2028}B".len()).over.size, Some(20.0));
+        story.check().unwrap();
+    }
+
+    #[test]
+    fn invalid_runs_leave_no_frame_or_undo_step() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let steps = s.doc().unwrap().history.undo.len();
+        for mut p in [
+            json!({"runs": "text"}),
+            json!({"content": "graphic", "runs": [{"text": "A"}]}),
+            json!({"text": "A", "runs": [{"text": "B"}]}),
+            json!({"runs": [{"text": "A"}, {"style": "Term"}]}),
+            json!({"runs": [{"text": 1}]}),
+            json!({"runs": [{"text": "A", "style": false}]}),
+            json!({"runs": [{"text": "A"}, {"text": "B", "style": "Missing"}]}),
+            json!({"runs": [{"text": "A", "attrs": []}]}),
+            json!({"runs": [{"text": "A", "attrs": {"postion": "subscript"}}]}),
+            json!({"runs": [{"text": "A", "attrs": {"position": "unknown"}}]}),
+            json!({"runs": [{"text": "A", "attrs": {"fill": "Missing"}}]}),
+            json!({"runs": [{"text": "A", "attrs": {"size": 0}}]}),
+            json!({"runs": [{"text": "A", "atrs": {}}]}),
+        ] {
+            p["rect"] = json!([36, 36, 400, 160]);
+            let err = s.execute("frame.create", &p).unwrap_err();
+            assert!(matches!(err, crate::EngineError::BadParams { .. }), "{p}: {err}");
+            assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+            assert_eq!(s.doc().unwrap().history.undo.len(), steps);
+        }
+    }
 }
 
 #[cfg(test)]
