@@ -225,6 +225,9 @@ struct Item {
     cjk: f64,
     /// A word space set as a box (a no-break space): its line has a word space.
     space_box: bool,
+    /// A forced break whose line is set justified: its stretch is held to the pass's tolerance
+    /// like any other line's, instead of being taken whatever it is.
+    rated: bool,
 }
 
 const NONE: usize = usize::MAX;
@@ -247,6 +250,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            rated: false,
         }
     }
     fn glue(w: f64, st: f64, sh: f64) -> Item {
@@ -266,6 +270,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            rated: false,
         }
     }
     fn penalty(w: f64, p: f64, flagged: bool) -> Item {
@@ -285,6 +290,7 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            rated: false,
         }
     }
 }
@@ -305,6 +311,51 @@ const TAB_FIT_EPS: f64 = 0.1;
 /// (no glyph on the line yet) takes `FIT_EPS`.
 fn glyph_fit_eps(g: Option<&Glyph>) -> f64 {
     if g.is_some_and(|g| g.ch == '\t') { TAB_FIT_EPS } else { FIT_EPS }
+}
+
+/// Is a line ended by the forced break `c` set justified, as the line layout does? A forced line
+/// break leaves a justified paragraph's line justified; a column, frame or page break ends the
+/// paragraph's last line, justified only in a Fully Justified paragraph. A line that is set
+/// justified cannot take the unlimited stretch of a ragged last line: its stretch is rated, so the
+/// paragraph is not broken to leave a lone word that the layout then spreads across the measure.
+fn line_end_is_justified(c: char, sp: &Spacing) -> bool {
+    sp.justify_last || (sp.justify && c == designcraft_doc::story::FORCED_LINE_BREAK)
+}
+
+/// Is the line from the break at item `from` to the forced break at item `to` empty: only spaces
+/// and forced breaks, started by the paragraph start or a forced break (not the fill glue before
+/// one, whose "line" is the break itself, nor a hyphen or other penalty: a line that ends in a
+/// hyphen and then holds only the forced break is the hyphen's line, not an empty one)?
+fn is_empty_line(items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
+    (from == 0 || (items[from].kind == Kind::Penalty && items[from].p <= -INF))
+        && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
+}
+
+/// Does the line layout leave the line from item `from` to the forced break at item `to` unjustified:
+/// its last tab (as in `layout_line`) is a right-indent tab, which no justification stretches?
+fn ends_after_right_indent_tab(glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
+    let is_tab = |g: &&Glyph| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB;
+    glyphs[item_glyphs[from]..item_glyphs[to]].iter().rev().find(is_tab).is_some_and(|g| g.ch == designcraft_doc::story::RIGHT_INDENT_TAB)
+}
+
+/// The rating `(r, feasible)` of the line from item `from` to the break at item `to`, whose spare
+/// width is `d`. A line ending in a forced break that the layout does not stretch (an empty line, or
+/// one whose last tab is a right-indent tab) has no stretch to rate: 0 when it fits. The layout never
+/// shrinks it either, so one that would have to shrink (`d < 0`) is no candidate: it would overflow.
+fn unjustified_line_rating(
+    (r, feasible): (f64, bool),
+    d: f64,
+    forced: bool,
+    items: &[Item],
+    glyphs: &[Glyph],
+    item_glyphs: &[usize],
+    (from, to): (usize, usize),
+) -> (f64, bool) {
+    if forced && (is_empty_line(items, glyphs, item_glyphs, from, to) || ends_after_right_indent_tab(glyphs, item_glyphs, from, to)) {
+        (0.0, feasible && d >= 0.0)
+    } else {
+        (r, feasible)
+    }
 }
 
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
@@ -607,16 +658,22 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
         if is_forced(g.ch) {
             // The fill glue is a break opportunity of its own: it carries the hang of the break after
             // it, or a line that only fits by hanging its last glyph would be given up here.
-            let mut fill = Item::glue(0.0, INF, 0.0);
-            fill.hang = prev_hang;
+            let rated = line_end_is_justified(g.ch, sp);
+            if !rated {
+                let mut fill = Item::glue(0.0, INF, 0.0);
+                fill.hang = prev_hang;
+                if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
+                    fill.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
+                }
+                it.push(fill);
+                ig.push(i);
+            }
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
+            p.rated = rated;
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
-                fill.edge_elastic = p.edge_elastic;
             }
-            it.push(fill);
-            ig.push(i);
             it.push(p);
             ig.push(i + 1);
             last_space = NONE;
@@ -727,13 +784,17 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
     let last = (0..n).rev().find(|&i| !hangs[i]);
     let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], track_hang(last_visible, sp, true), sp));
     let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
-    let mut fill = Item::glue(0.0, INF, 0.0);
-    fill.hang = end_hang;
-    fill.edge_elastic = end_elastic;
-    it.push(fill);
-    ig.push(n);
+    let end_rated = sp.justify_last;
+    if !end_rated {
+        let mut fill = Item::glue(0.0, INF, 0.0);
+        fill.hang = end_hang;
+        fill.edge_elastic = end_elastic;
+        it.push(fill);
+        ig.push(n);
+    }
     let mut p = Item::penalty(0.0, -INF, false);
     p.hang = end_hang;
+    p.rated = end_rated;
     p.edge_elastic = end_elastic;
     it.push(p);
     ig.push(n);
@@ -901,14 +962,26 @@ fn break_demerits(n: Node, r: f64, pp: f64, flagged: bool, priority: u8, cjk: bo
             _ => 1.0,
         }
     };
-    let bad = preference * 100.0 * r.abs().powi(3);
-    let lp = 10.0 + bad;
-    let mut d = if pp >= 0.0 {
-        lp * lp + pp * pp
-    } else if pp > -INF {
-        lp * lp - pp * pp
+    // A justified forced-break line with only one word and no stretch rates `INF` (`10000.0`).
+    // Computing `(100 * INF^3)^2` gives `1e28`, whose `f64` ULP (~2e12) wipes out all other lines'
+    // demerits. Bound finite `r` at 50.0 (even with the 4x CJK preference multiplier,
+    // `(10 + 400 * 50^3)^2 ~ 2.5e15 < 1e16`, so loose lines in the final pass still balance) and
+    // give `INF` a fixed `1e16`: still worse than any clamped finite line and `< f64::INFINITY`,
+    // while preserving Knuth–Plass optimization across the rest of the paragraph.
+    let mut d = if r.abs() >= INF {
+        1e16
     } else {
-        lp * lp
+        let r_abs = r.abs();
+        let bad = preference * 100.0 * r_abs.min(50.0).powi(3);
+        let lp = 10.0 + bad;
+        let base = if pp >= 0.0 {
+            lp * lp + pp * pp
+        } else if pp > -INF {
+            lp * lp - pp * pp
+        } else {
+            lp * lp
+        };
+        if r_abs > 50.0 { base + r_abs } else { base }
     };
     if flagged && n.flagged {
         d += 3000.0;
@@ -1208,7 +1281,15 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             } else {
                 last_removed = Some(a);
             }
-            if !feasible || (r > tol && !forced) {
+            // A line the layout does not stretch (only spaces and forced breaks, or ending after a
+            // right-indent tab) has no stretch to rate: it is never pushed to a later pass for it,
+            // and costs nothing.
+            let (r, feasible) = unjustified_line_rating((r, feasible), d, forced, items, glyphs, item_glyphs, (n.pos, b));
+            let forced_start = n.pos == 0 || (items[n.pos].kind == Kind::Penalty && items[n.pos].p <= -INF);
+            // A stretched first line (such as a lone word before a forced break) is taken on any pass:
+            // a break inside it only makes a looser line, so escalating the paragraph for it gains
+            // nothing.
+            if !feasible || (r > tol && (!forced || (it.rated && !forced_start))) {
                 continue;
             }
             // Push out first: a line that would have to be closed up is not taken while the
@@ -1613,5 +1694,34 @@ mod tests {
         // Shrink beyond the tiers is infeasible.
         assert!(!tiered_ratio(-25.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
         assert!(tiered_ratio(-15.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
+    }
+
+    #[test]
+    fn balanced_loose_lines_beat_one_extreme_gappy_line_in_final_pass() {
+        let zero = Node {
+            pos: 0,
+            line: 0,
+            fitness: 1,
+            tw: 0.0,
+            ty: [0.0; 3],
+            tz: [0.0; 3],
+            to: 0.0,
+            start_shrink: 0.0,
+            demerits: 0.0,
+            prev: None,
+            hyphens: 0,
+            flagged: false,
+        };
+        let d_13 = break_demerits(zero, 13.0, 0.0, false, 1, false).1;
+        let d_40 = break_demerits(zero, 40.0, 0.0, false, 1, false).1;
+        let d_3 = break_demerits(zero, 3.0, 0.0, false, 1, false).1;
+        let d_50 = break_demerits(zero, 50.0, 0.0, false, 1, false).1;
+        let d_cjk_50 = break_demerits(zero, 50.0, 0.0, false, 1, true).1;
+        let d_inf = break_demerits(zero, INF, 0.0, false, 1, false).1;
+        assert!(2.0 * d_13 < d_40 + d_3, "two r=13 lines ({}) must beat r=40 + r=3 ({})", 2.0 * d_13, d_40 + d_3);
+        assert!(
+            d_50 < d_inf && d_cjk_50 < d_inf && d_inf < f64::INFINITY,
+            "INF sentinel ({d_inf}) must exceed r=50 ({d_50}) and CJK r=50 ({d_cjk_50})"
+        );
     }
 }
