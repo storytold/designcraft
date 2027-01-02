@@ -536,6 +536,8 @@ fn export_with_form_fields(
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
+        cmyk_decode: super::Budget::new(super::images::MAX_CMYK_DECODE_BYTES),
+        font_copy: super::Budget::new(super::images::MAX_FONT_COPY_BYTES),
         placed_widths: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,
@@ -656,7 +658,16 @@ fn export_with_form_fields(
     warnings.extend(button_warnings);
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
-        // drawn, so the page shows the text rather than nothing (#2810).
+        // drawn, so the page shows the text rather than nothing (#2810). The new pass starts with
+        // full image and font budgets, so free what this one holds (`ex` lives until the call
+        // returns) before it decodes and copies again.
+        drop(std::mem::take(&mut ex.images_by_content));
+        drop(std::mem::take(&mut ex.images));
+        drop(std::mem::take(&mut ex.outputs));
+        drop(std::mem::take(&mut ex.fonts));
+        drop(std::mem::take(&mut ex.used_fonts));
+        drop(std::mem::take(&mut ex.reverse_cmaps));
+        drop(bytes);
         return export_with_form_fields(doc, cache, opts, cms, false);
     }
     if opts.standard == Standard::PdfX4 {

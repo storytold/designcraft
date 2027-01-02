@@ -383,9 +383,12 @@ const MAX_RGBA_BYTES: u64 = 1 << 30;
 
 /// Whether a raster's header gives it more pixels than [`decode_rgba`] decodes.
 pub fn too_large_to_decode(bytes: &[u8]) -> bool {
+    // A PSD is sized from its own header, against its own decoder's smaller limit.
+    if is_psd(bytes) {
+        return pixel_size(bytes).is_some_and(|(w, h)| u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4) > psd::MAX_RGBA_BYTES);
+    }
     // `image` limits only its own output, which can be a quarter of the RGBA copy or less.
-    let dims = if is_psd(bytes) { pixel_size(bytes) } else { craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes)) };
-    dims.is_some_and(|(w, h)| over_rgba_budget(w, h))
+    craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes)).is_some_and(|(w, h)| over_rgba_budget(w, h))
 }
 
 /// Whether a `w` × `h` raster takes more than [`MAX_RGBA_BYTES`] as RGBA.
@@ -669,17 +672,21 @@ pub fn is_cmyk_tiff(bytes: &[u8]) -> bool {
     default_tiff_page(bytes).is_some_and(|page| page.photometric == Some(5) && matches!(page.samples_per_pixel, 4 | 5))
 }
 
+/// Whether [`decode_cmyk_tiff`] takes `bytes` as far as its header goes: within the decoder's
+/// size limit and with the CMYK inks. InkSet (tag 332) is absent or 1 for CMYK, 2 for the inks
+/// named in InkNames, and undefined otherwise; only CMYK samples are C, M, Y and K, and reading
+/// others as such prints wrong colours.
+pub fn cmyk_tiff_is_decodable(bytes: &[u8]) -> bool {
+    !too_large_to_decode(bytes)
+        && !default_tiff_page(bytes).is_some_and(|page| page.ink_set.is_some_and(|set| set != craft_image_codecs::InkSet::Cmyk))
+}
+
 /// The ink values of a CMYK TIFF, which [`decode_rgba`] converts to RGB. 8- or 16-bit CMYK,
 /// opaque or with alpha (associated alpha is made straight). `None` for anything else —
 /// another format or another ink set (InkSet 2) — and for files over the decoder's 256 MiB
 /// limit; [`is_cmyk_tiff`] tells those apart from RGB files.
 pub fn decode_cmyk_tiff(bytes: &[u8]) -> Option<CmykRaster> {
-    if too_large_to_decode(bytes) {
-        return None;
-    }
-    // InkSet (tag 332): absent or 1 = CMYK; 2 = the inks named in InkNames; other values are
-    // undefined. Only CMYK samples are C, M, Y and K; reading others as such prints wrong colours.
-    if default_tiff_page(bytes).is_some_and(|page| page.ink_set.is_some_and(|set| set != craft_image_codecs::InkSet::Cmyk)) {
+    if !cmyk_tiff_is_decodable(bytes) {
         return None;
     }
     let image = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;

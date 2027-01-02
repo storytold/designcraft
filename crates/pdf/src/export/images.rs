@@ -50,6 +50,15 @@ pub(super) fn upright_placement(o: u16, (w, h): (f64, f64)) -> ((f64, f64), Affi
     (if swap { (h, w) } else { (w, h) }, Affine::new(coeffs))
 }
 
+/// The most decoded CMYK TIFF/PSD sample bytes (width x height x 4) one export reads in, in total:
+/// four TIFFs at the 1 GiB (256 Mpx) limit each has, or eight PSDs at their 512 MiB limit. An
+/// image past it is skipped with a warning, as one past its own decode limit is.
+pub(super) const MAX_CMYK_DECODE_BYTES: u64 = 4 << 30;
+
+/// The most font bytes one export copies into the PDF writer, in total (see `Exporter::font`): a
+/// face past it is drawn as outlines, as one the writer can't embed is.
+pub(super) const MAX_FONT_COPY_BYTES: u64 = 2 << 30;
+
 pub(super) const CMYK_FALLBACK_WARNING: &str = "converted to RGB (a CMYK TIFF that uses other inks or is over 256 MiB)";
 
 /// [`CMYK_FALLBACK_WARNING`] in an export that converts to an Output destination: the RGB goes
@@ -335,7 +344,7 @@ fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compressio
     let plan = c.plan(Class::Color, (r.width, r.height), false);
     let quality = class_quality(&c.settings.color, false, false);
     let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform(None));
-    cmyk_image(r, None, Some(&plan), quality, conv.as_deref(), mode, false).map(OrientedImage::upright)
+    cmyk_image(r, None, Some(&plan), quality, conv.as_deref(), CmykOut { mode, marked: false, kept: &c.kept_cmyk }).map(OrientedImage::upright)
 }
 
 /// A CMYK JPEG without an APP14 marker: its samples are the inks themselves. The PDF writer
@@ -372,22 +381,32 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
     };
     let icc = if conv.is_none() { own } else { None };
     let quality = if unchanged { None } else { class_quality(&c.settings.color, false, true) };
-    cmyk_image(r, icc, Some(&plan), quality, conv.as_deref(), mode, false).map(OrientedImage::upright)
+    cmyk_image(r, icc, Some(&plan), quality, conv.as_deref(), CmykOut { mode, marked: false, kept: &c.kept_cmyk }).map(OrientedImage::upright)
+}
+
+/// How [`cmyk_image`] writes its image and reports what it keeps.
+struct CmykOut<'a> {
+    mode: RasterMode,
+    /// A JPEG without a profile says so ([`own_jpeg`]).
+    marked: bool,
+    /// Receives the decoded sample bytes that remain in the image.
+    kept: &'a std::cell::Cell<u64>,
 }
 
 /// Ink values (working CMYK, or the CMYK profile `icc` when given) as a CMYK image: resampled per
 /// `plan`, through `conv`, then a CMYK JPEG at `quality` when opaque, else lossless with its alpha.
 /// A JPEG with a profile names it ([`own_jpeg`]), and with `marked` one without a profile says so
 /// too. `None` when the channels don't match the size.
+/// `out.kept` receives the number of decoded sample bytes that remain in the image.
 fn cmyk_image(
     mut r: designcraft_images::CmykRaster,
     icc: Option<Vec<u8>>,
     plan: Option<&RasterPlan>,
     quality: Option<u8>,
     conv: Option<&craft_cms::Transform>,
-    mode: RasterMode,
-    marked: bool,
+    out: CmykOut<'_>,
 ) -> Option<Image> {
+    let CmykOut { mode, marked, kept } = out;
     // krilla panics when the channel lengths don't match the size.
     let pixels = usize::try_from(r.width).ok()?.checked_mul(usize::try_from(r.height).ok()?)?;
     if r.cmyk.len() != pixels.checked_mul(4)? || r.alpha.as_ref().is_some_and(|a| a.len() != pixels) {
@@ -415,8 +434,10 @@ fn cmyk_image(
         && let Some(buf) = encode_cmyk_jpeg(&r, q)
         && let Some(img) = if marked { own_jpeg(&buf, icc.clone(), mode) } else { stored_jpeg(buf, icc.clone(), mode) }
     {
+        kept.set(0);
         return Some(img);
     }
+    kept.set((r.cmyk.len() + r.alpha.as_ref().map_or(0, Vec::len)) as u64);
     Image::from_custom(CmykImage(Arc::new(r), icc.map(|p| icc_for_pdf17(Arc::new(p)))), mode.interpolate).ok()
 }
 
@@ -460,6 +481,10 @@ pub(super) struct Compression<'a> {
     /// Set when a plan left an image at its size because resampling it would pass
     /// [`MAX_RESIZE_SCRATCH`], for the export's warning.
     pub(super) downsample_skipped: std::cell::Cell<bool>,
+    /// The decoded CMYK sample bytes (inks and alpha) the finished image keeps, set by
+    /// [`cmyk_image`]: 0 for a CMYK JPEG, which keeps none. The export settles its decode budget
+    /// charge against it.
+    pub(super) kept_cmyk: std::cell::Cell<u64>,
 }
 
 /// The most scratch memory resampling one image may take. Decoding has its own budget; this
@@ -823,7 +848,8 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
         // `compressImages` alone never makes a CMYK raster JPEG.
         let quality = class_quality(&c.settings.color, false, is_jpeg);
-        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, None, quality, None, mode, false).map(OrientedImage::upright);
+        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, None, quality, None, CmykOut { mode, marked: false, kept: &c.kept_cmyk })
+            .map(OrientedImage::upright);
     }
     // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
     let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
@@ -1087,7 +1113,11 @@ pub(super) fn with_own_profile(
             // An unmarked JPEG that isn't resampled or converted was not passed through above.
             let kept = unmarked_cmyk_jpeg(data) && plan.target().is_none() && !converted;
             let quality = if kept { None } else { class_quality(&c.settings.color, false, is_jpeg) };
-            (cmyk_image(r, keep, Some(&plan), quality, conv.as_deref(), mode, true).map(OrientedImage::upright), converted)
+            (
+                cmyk_image(r, keep, Some(&plan), quality, conv.as_deref(), CmykOut { mode, marked: true, kept: &c.kept_cmyk })
+                    .map(OrientedImage::upright),
+                converted,
+            )
         }
         Some(ImageKind::Gray) => {
             // The grey values with the chosen profile in place of the file's (none for the
@@ -1124,7 +1154,9 @@ pub(super) fn with_own_profile(
                 let Some(rgba) = shown().and_then(resampled) else { return (None, false) };
                 // As the stored path converts: a CMYK JPEG only at the colour class's own quality.
                 let quality = class_quality(&c.settings.color, false, is_jpeg);
-                let img = conv.rgb_raster_as(&rgba, colour.intent).and_then(|r| cmyk_image(r, None, None, quality, None, mode, true));
+                let img = conv
+                    .rgb_raster_as(&rgba, colour.intent)
+                    .and_then(|r| cmyk_image(r, None, None, quality, None, CmykOut { mode, marked: true, kept: &c.kept_cmyk }));
                 return (img.map(OrientedImage::upright), true);
             }
             let quality = class_quality(&c.settings.color, c.legacy_jpeg, is_jpeg);
@@ -1409,6 +1441,8 @@ mod image_content_cache_tests {
             images: HashMap::new(),
             outputs: HashMap::new(),
             images_by_content: ImageContentCache::default(),
+            cmyk_decode: crate::export::Budget::new(super::MAX_CMYK_DECODE_BYTES),
+            font_copy: crate::export::Budget::new(super::MAX_FONT_COPY_BYTES),
             placed_widths: HashMap::new(),
             image_conversions: 0,
             pdfs: HashMap::new(),
@@ -1544,6 +1578,113 @@ mod image_content_cache_tests {
         assert_eq!(ex.load_image(a1).unwrap().image.size(), (2, 1));
         assert_eq!(ex.image_conversions, 2, "the AssetId cache remains the first lookup");
         assert!(ex.images_by_content.is_empty());
+    }
+    /// A 2x2 CMYK TIFF whose first sample is `first`, so each is distinct bytes.
+    fn cmyk_tiff_of(first: u8) -> Vec<u8> {
+        let mut px = vec![0u8; 16];
+        px[0] = first;
+        let mut b = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut b)).unwrap().write_image::<tiff::encoder::colortype::CMYK8>(2, 2, &px).unwrap();
+        b
+    }
+    #[test]
+    fn a_budget_spends_what_is_left_and_refuses_the_rest() {
+        let mut b = crate::export::Budget::new(10);
+        assert!(b.take(4) && b.take(6));
+        assert!(!b.take(1), "nothing is left");
+        let mut b = crate::export::Budget::new(10);
+        assert!(!b.take(11) && b.take(10), "a refused take spends nothing");
+        assert!(!crate::export::Budget::new(u64::MAX - 1).take(u64::MAX));
+    }
+    #[test]
+    fn distinct_cmyk_images_share_one_decode_budget() {
+        let mut d = Document::new(&Default::default());
+        // Each 2x2 image costs 16 decoded bytes; the budget holds two of them.
+        let ids: Vec<AssetId> = (1..=3u8).map(|i| asset(&mut d, cmyk_tiff_of(i), &format!("t{i}"))).collect();
+        let again = asset(&mut d, cmyk_tiff_of(1), "t1 again");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.cmyk_decode = crate::export::Budget::new(32);
+        assert!(ex.load_image(ids[0]).is_some());
+        assert!(ex.load_image(ids[1]).is_some());
+        assert!(ex.load_image(ids[2]).is_none(), "the third distinct image is past the aggregate budget");
+        assert!(ex.warnings.iter().any(|w| w.contains("t3") && w.contains("budget")), "{:?}", ex.warnings);
+        assert!(!ex.cmyk_decode.take(1), "nothing is left");
+        // The same bytes again are the cached conversion, not a second charge.
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(ids[0]).is_some());
+        assert!(ex.load_image(again).is_some(), "equal bytes hit the content cache");
+    }
+    /// A 2x2 CMYK TIFF of a second ink set (InkSet 2): the CMYK decoder refuses it.
+    fn other_inks_tiff() -> Vec<u8> {
+        use tiff::tags::Tag;
+        let mut b = Vec::new();
+        let mut enc = tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut b)).unwrap();
+        let mut image = enc.new_image::<tiff::encoder::colortype::CMYK8>(2, 2).unwrap();
+        image.encoder().write_tag(Tag::Unknown(332), 2u16).unwrap();
+        image.write_data(&[0u8; 16]).unwrap();
+        b
+    }
+    #[test]
+    fn a_cmyk_image_the_decoder_refuses_does_not_use_up_the_decode_budget() {
+        let mut d = Document::new(&Default::default());
+        let other = asset(&mut d, other_inks_tiff(), "other-inks");
+        let ok = asset(&mut d, cmyk_tiff_of(1), "ok");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let mut ex = exporter(&d, &cache, &opts);
+        // Room for one 2x2 image only.
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(other).is_some(), "other inks fall back to RGB");
+        assert!(ex.load_image(ok).is_some(), "the refused image kept no CMYK samples, so the allowance is still there");
+        assert!(!ex.warnings.iter().any(|w| w.contains("budget")), "{:?}", ex.warnings);
+    }
+    #[test]
+    fn other_inks_take_the_rgb_fallback_even_with_no_decode_budget_left() {
+        let mut d = Document::new(&Default::default());
+        let other = asset(&mut d, other_inks_tiff(), "other-inks");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.cmyk_decode = crate::export::Budget::new(0);
+        assert!(ex.load_image(other).is_some(), "the fallback keeps no CMYK samples, so it needs no allowance");
+        assert!(!ex.warnings.iter().any(|w| w.contains("budget")), "{:?}", ex.warnings);
+    }
+    #[test]
+    fn a_fallback_into_the_destination_keeps_its_decode_budget_charge() {
+        let mut d = Document::new(&Default::default());
+        let other = asset(&mut d, other_inks_tiff(), "other-inks");
+        let ok = asset(&mut d, cmyk_tiff_of(1), "ok");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let output = crate::OutputSettings {
+            conversion: crate::ColorConversion::Destination,
+            destination: designcraft_color::cms::GENERIC_CMYK.into(),
+            ..Default::default()
+        };
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.to_cmyk = crate::color_out::CmykConverter::with_source(&output, Arc::new(designcraft_color::cms::Cms::default())).unwrap();
+        assert!(ex.to_cmyk.is_some());
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(other).is_some(), "other inks go on to the destination");
+        assert!(ex.load_image(ok).is_none(), "the converted CMYK samples are kept, so they use the allowance");
+    }
+    #[test]
+    fn a_jpeg_coded_cmyk_image_gives_its_decode_budget_charge_back() {
+        let mut d = Document::new(&Default::default());
+        let first = asset(&mut d, cmyk_tiff_of(1), "first");
+        let second = asset(&mut d, cmyk_tiff_of(2), "second");
+        let cache = Cache::new();
+        let mut opts = PdfOptions::default();
+        opts.compression.color.compression = crate::ImageCodec::Jpeg;
+        let mut ex = exporter(&d, &cache, &opts);
+        // Room for one 2x2 image's samples; the JPEG the writer keeps holds none of them.
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(first).is_some());
+        assert!(ex.load_image(second).is_some(), "the JPEG kept no decoded samples, so the allowance came back");
+        assert!(!ex.warnings.iter().any(|w| w.contains("budget")), "{:?}", ex.warnings);
     }
     #[test]
     fn successful_content_cache_does_not_suppress_failure_names() {
@@ -1855,6 +1996,7 @@ mod recompress_tests {
             rgb_only: false,
             unconverted: Default::default(),
             downsample_skipped: Default::default(),
+            kept_cmyk: Default::default(),
         };
         let decodes = || RASTER_DECODES.with(std::cell::Cell::get);
         let start = decodes();
@@ -1975,6 +2117,7 @@ mod recompress_tests {
                     rgb_only: false,
                     unconverted: Default::default(),
                     downsample_skipped: Default::default(),
+                    kept_cmyk: Default::default(),
                 }
             )
             .is_some()
@@ -1994,6 +2137,7 @@ mod recompress_tests {
                     rgb_only: false,
                     unconverted: Default::default(),
                     downsample_skipped: Default::default(),
+                    kept_cmyk: Default::default(),
                 }
             )
             .is_some()
@@ -2183,6 +2327,7 @@ mod recompress_tests {
             rgb_only: false,
             unconverted: Default::default(),
             downsample_skipped: Default::default(),
+            kept_cmyk: Default::default(),
         }
     }
 
@@ -2211,8 +2356,12 @@ mod recompress_tests {
                 };
                 let settings = crate::CompressionSettings { color, ..Default::default() };
                 // 64 px over 16 pt: 288 ppi.
-                let image = raster(&data, fmt, mode, &compression(&settings, 16.0)).unwrap().image;
+                let choice = compression(&settings, 16.0);
+                let image = raster(&data, fmt, mode, &choice).unwrap().image;
                 assert!(image.size().0 < 64, "{codec:?}: downsampled");
+                let (width, height) = image.size();
+                let expected = if matches!(codec, crate::ImageCodec::Zip) { width as u64 * height as u64 * 4 } else { 0 };
+                assert_eq!(choice.kept_cmyk.get(), expected, "{codec:?}: decoded samples retained");
                 assert_eq!(written_space(image), kept, "{codec:?}, tag_rgb {tag_rgb}");
             }
         }
@@ -2268,6 +2417,7 @@ mod recompress_tests {
             rgb_only: false,
             unconverted: Default::default(),
             downsample_skipped: Default::default(),
+            kept_cmyk: Default::default(),
         };
         let mode = RasterMode { interpolate: false, tag_rgb: false };
         let inks = |data: Vec<u8>| {
