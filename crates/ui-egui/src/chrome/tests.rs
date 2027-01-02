@@ -242,6 +242,39 @@ fn the_page_box_names_the_parent_in_view_and_lists_the_parents() {
     page_box(&h, crate::i18n::tr("de", "Page"));
 }
 
+/// In a document with more pages than the page box's list has room for, the list opens where the current page is, each
+/// time it opens and from the first frame, which the press shows.
+#[test]
+fn the_page_box_lists_the_current_page_in_view() {
+    use egui::accesskit::Role;
+    let mut app = app();
+    app.run("file.new", serde_json::json!({"pages": 80})).unwrap();
+    app.ui.dock_tab = "properties".into();
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    for (page, hidden) in [("60", "1"), ("2", "60"), ("80", "2")] {
+        h.state_mut().app.run("view.goToPage", serde_json::json!({"page": page})).unwrap();
+        h.run_steps(3);
+        let at = h.get_by_label("Pages and parents").rect().center();
+        h.hover_at(at);
+        h.step();
+        press(&h, at, true);
+        h.step();
+        // A row scrolled out of the list has no height.
+        let height = |name: &str| {
+            let row = h.query_all_by_role(Role::ListBoxOption).find(|row| row.accesskit_node().label().as_deref() == Some(name));
+            row.map_or(0.0, |row| row.rect().height())
+        };
+        assert!(height(page) > 0.0, "page {page} is in view as the list opens");
+        assert!(height(hidden) <= 0.0, "the list is too long to show page {hidden} too");
+        press(&h, at, false);
+        h.run_steps(3);
+        assert!(h.query_all_by_role(Role::ListBoxOption).count() > 0, "the release leaves it open");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_role(Role::ListBoxOption).count(), 0);
+    }
+}
+
 /// The status bar's page box, the lowest text field of that name.
 fn page_box<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, name: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some(name))
