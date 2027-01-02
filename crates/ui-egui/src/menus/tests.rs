@@ -3376,7 +3376,9 @@ fn the_zero_width_non_joiner_types_from_its_shortcut_inside_a_word() {
     app.run("text.select", json!({"story": story, "anchor": typed.len(), "focus": typed.len()})).unwrap();
     app.run("table.insert", json!({"bodyRows": 1, "columns": 1})).unwrap();
     app.run("table.selectCell", json!({})).unwrap();
-    assert!(!menu_enabled(&app, "app.insertNonJoiner"), "a selected cell keeps its text");
+    for id in ["app.insertNonJoiner", "app.insertEmSpace", "app.insertEnSpace"] {
+        assert!(!menu_enabled(&app, id), "{id}: a selected cell keeps its text");
+    }
     let owners: Vec<String> = effective_shortcuts(&app).into_iter().filter(|(_, s)| s == "Cmd+Shift+2").map(|(id, _)| id).collect();
     assert_eq!(owners, ["app.insertNonJoiner"]);
 }

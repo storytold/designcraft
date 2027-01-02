@@ -1,6 +1,6 @@
 # Arabic import and composition
 
-> **Last reviewed:** 2026-11-08 · **Last updated:** 2026-12-15 · **Change:** minor (paragraph direction shows for right-to-left text; direction marks in Insert Special Character) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-11-08 · **Last updated:** 2027-01-02 · **Change:** minor (Zero Width Non-Joiner in Insert Special Character, with a shortcut) · **Target:** Adobe InDesign 2026
 
 Task: AR1. These changes repair verified gaps in the existing typesetting pipeline.
 They do not claim full InDesign or vendor-specific Naskh composition parity.
@@ -82,6 +82,7 @@ compatibility warnings remain, along with separate font/link/overset findings.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2027-01-02 | minor | Interface row: Zero Width Non-Joiner and its shortcut (#5111) |
 | 2026-12-15 | minor | Interface row: paragraph direction for right-to-left text, direction marks |
 | 2026-11-08 | minor | Kashidas: AAT fonts (the macOS system Arabic fonts) take them at joins between joining letters (#2391) |
 | 2026-11-07 | minor | Interface row: Show Right-to-Left Features |
