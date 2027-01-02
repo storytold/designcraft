@@ -429,10 +429,19 @@ fn refuse_graphic_cell(s: &Session, id: &str) -> Result<()> {
 
 pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
     refuse_graphic_cell(s, "text.delete")?;
-    let tracking = s.doc()?.doc.settings.track_changes;
+    let st = s.doc()?;
+    let tracking = st.doc.settings.track_changes;
+    let t = st.selection.text.ok_or_else(|| bad("text.delete", "no text"))?;
+    let start = t.range().start;
+    let r = st.doc.text_story(t.story, t.cell).map_or(t.range(), |story| keep_table_return(&story.text, t.range()));
+    if r.is_empty() {
+        // Only a table's return, or nothing, was to go: the caret stays before it and the document is not edited.
+        let st = s.doc_mut()?;
+        st.selection.text = Some(TextSel { anchor: start, focus: start, ..t });
+        st.bump_revision();
+        return ok();
+    }
     s.edit(|d, sel| {
-        let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
-        let r = t.range();
         let mut removed_ranges = Vec::new();
         if let Some(st) = d.text_story_mut(t.story, t.cell) {
             if tracking && t.cell.is_none() {
@@ -1223,5 +1232,58 @@ mod table_return_tests {
         s.execute("text.select", &json!({"story": sid.0, "anchor": after - 1, "focus": after - 1})).unwrap();
         s.execute("text.delete", &json!({"forward": true, "word": true})).unwrap();
         assert_eq!(text(&s), before.replace("CDEFGH", ""));
+    }
+
+    /// Cut and Edit › Clear of a selection over a table's return keep that return.
+    #[test]
+    fn cut_and_clear_keep_text_out_of_a_tables_paragraph() {
+        for id in ["edit.cut", "edit.clear"] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"primaryTextFrame": true})).unwrap();
+            let sid = s.doc().unwrap().doc.settings.primary_story.unwrap();
+            let story = json!(sid.0);
+            s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("text.insert", &json!({"text": "ABCDEF"})).unwrap();
+            // An empty threaded frame: Smart Text Reflow looks for a page to remove after an edit.
+            let first = s.doc().unwrap().doc.stories[&sid].frames[0];
+            s.execute("text.thread", &json!({"from": first.0, "rect": [72, 72, 400, 200]})).unwrap();
+            s.execute("text.select", &json!({"story": story, "anchor": 2, "focus": 2})).unwrap();
+            s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+            let text = |s: &Session| s.doc().unwrap().doc.stories[&sid].text.clone();
+            let before = text(&s);
+            let after = before.find("CDEF").unwrap();
+            let table = before.find(designcraft_doc::TABLE_ANCHOR).unwrap();
+            for tracking in [true, false] {
+                s.execute("changes.track", &json!({"on": tracking})).unwrap();
+                // Only the return after the table, or the one before it: no edit.
+                for r in [after - 1..after, table - 1..table] {
+                    s.execute("text.select", &json!({"story": story, "anchor": r.start, "focus": r.end})).unwrap();
+                    let doc = s.doc().unwrap().doc.clone();
+                    s.execute(id, &json!({})).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc), "{id}, tracking {tracking}");
+                    let t = s.doc().unwrap().selection.text.unwrap();
+                    assert_eq!((t.anchor, t.focus), (r.start, r.start));
+                }
+                // Clear with only a caret is no edit either.
+                if id == "edit.clear" {
+                    s.execute("text.select", &json!({"story": story, "anchor": after, "focus": after})).unwrap();
+                    let doc = s.doc().unwrap().doc.clone();
+                    s.execute(id, &json!({})).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc), "{id}, tracking {tracking}");
+                }
+                // The return and the text after it: only the text goes.
+                s.execute("text.select", &json!({"story": story, "anchor": after - 1, "focus": after + 2})).unwrap();
+                s.execute(id, &json!({})).unwrap();
+                if tracking {
+                    s.execute("changes.acceptAll", &json!({})).unwrap();
+                }
+                assert_eq!(text(&s), before.replace("CD", ""), "{id}, tracking {tracking}");
+                s.execute("edit.undo", &json!({})).unwrap();
+                if tracking {
+                    s.execute("edit.undo", &json!({})).unwrap();
+                }
+                assert_eq!(text(&s), before);
+            }
+        }
     }
 }
