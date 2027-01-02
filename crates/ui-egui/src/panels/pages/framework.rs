@@ -1041,7 +1041,7 @@ fn spreads(
                 .painted(move |painter, rect, _| paint_crossed_eye(painter, rect, &t))
                 .show_at(ui, Rect::from_center_size(thumbs.center(), eye_size(thumbs.height())));
         }
-        spread_badge(app, ui, doc, p, (si, first), pos2(area.min.x + cell.label_x, top + row_h + 11.0), cell.label_room);
+        spread_badge(app, ui, doc, p, (si, first), pos2(area.min.x + cell.label_x, top + row_h + 11.0), (area.x_range(), cell.label_room));
         if !slots.is_empty() {
             slots.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
             let rtl_spread = match (slots.first(), slots.last()) {
@@ -1243,16 +1243,27 @@ fn section_marker(app: &mut DesignApp, ui: &mut Ui, p: &Plan, abs: usize, center
 
 /// A spread's label under its thumbnails, with the badge on the spread of the targeted page; a click selects its pages
 /// and goes to the spread (Shift/Cmd adjusts selection without navigating), and a drag carries all of them. A label
-/// wider than `room` is cut short and shown whole in its tooltip.
-fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, (si, first): (usize, usize), center: Pos2, room: f32) {
+/// wider than `room` or the panel is cut short and shown whole in its tooltip.
+fn spread_badge(
+    app: &mut DesignApp,
+    ui: &mut Ui,
+    doc: &designcraft_doc::Document,
+    p: &Plan,
+    (si, first): (usize, usize),
+    center: Pos2,
+    (area, room): (egui::Rangef, f32),
+) {
     let ShownLabel { text: label, spoken } = shown_label(app, doc, si);
     // White on the badge; the theme's text colour elsewhere, so it reads on a light panel.
     let badge = p.cur_spread == Some(si) && !p.editing_parents;
     let ink = if badge { Color32::WHITE } else { Tokens::get(ui.ctx()).text_strong };
     let mut job = LayoutJob::simple_singleline(label.clone(), crate::theme::semibold(11.0), ink);
-    job.wrap = TextWrapping::truncate_at_width(room - 7.0);
+    job.wrap = TextWrapping::truncate_at_width(room.min(area.span()) - 7.0);
     let galley = ui.painter().layout_job(job);
-    let at = Rect::from_center_size(center, vec2(galley.size().x + 7.0, 12.5));
+    let half = galley.size().x / 2.0 + 3.5;
+    // A label wider than its page moves over to stay in the panel.
+    let x = center.x.min(area.max - half).max(area.min + half);
+    let at = Rect::from_center_size(pos2(x, center.y), vec2(2.0 * half, 12.5));
     let len = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
     let dragged = if len > 1 { crate::i18n::count_label(&app.ui.language, "pages", len) } else { label.clone() };
     let mut cell = PageCell::button(spoken.unwrap_or_else(|| label.clone())).id_salt(("pages_spread_label", si)).drags(

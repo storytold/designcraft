@@ -1,5 +1,6 @@
 use serde_json::json;
 
+use super::flow::flow;
 use super::*;
 
 /// Create a facing-page document for section navigation tests.
@@ -48,4 +49,29 @@ fn rtl_binding_labels_spreads_in_visual_left_to_right_order() {
     // Three pages, drawn in document order: 2, 3 and 4 are numbered 2, 1 and 2, and the
     // section that starts on page 3 stays inside the spread, so the names stay apart.
     assert_eq!(labels(&app)[1], "2, 1, 2");
+}
+
+/// #4937: a label's middle is the middle of its spread's thumbnails, also for a page that stands alone beside the
+/// spine.
+#[test]
+fn a_label_stands_under_the_middle_of_its_spread() {
+    let mut app = app();
+    app.run("layout.pages.toSpread", json!({"page": 4, "spread": 1})).unwrap();
+    for binding in ["leftToRight", "rightToLeft"] {
+        app.run("layout.documentSetup", json!({"binding": binding})).unwrap();
+        let doc = app.session.doc().unwrap().doc.clone();
+        let sizes: Vec<usize> = doc.spreads.iter().map(|sp| sp.pages.len()).collect();
+        assert!(sizes.contains(&1) && sizes.contains(&2) && sizes.contains(&3), "{sizes:?}");
+        for vertical in [true, false] {
+            let (width, scale) = (260.0, 0.1);
+            for cell in flow(&doc, 0..doc.spreads.len(), (scale, 20.0), width, 4.0, vertical).cells {
+                let sp = &doc.spreads[cell.si];
+                let edge = |x: f64| cell.spine + (x - sp.spine_x()) as f32 * scale;
+                let left = sp.pages.iter().map(|pg| edge(pg.x)).fold(f32::INFINITY, f32::min);
+                let right = sp.pages.iter().map(|pg| edge(pg.x + pg.width)).fold(f32::NEG_INFINITY, f32::max);
+                let case = format!("{binding}, vertical {vertical}, spread {}: {left}..{right}, label {}", cell.si, cell.label_x);
+                assert!((cell.label_x - (left + right) / 2.0).abs() < 0.01, "{case}");
+            }
+        }
+    }
 }
