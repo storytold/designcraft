@@ -1233,15 +1233,30 @@ fn a_button_that_comes_in_stores_paths_as_the_document_does() {
             _ => at("a").join(file).to_string_lossy().into_owned(),
         };
         let relative = |file: &str| if saved { named(file) } else { file.to_string() };
-        assert_eq!(stored, [relative("docs/t.designcraft"), relative("docs/x.pdf"), named("full.pdf")], "{label}");
+        let expected = [relative("docs/t.designcraft"), relative("docs/x.pdf"), named("full.pdf")];
+        assert_eq!(stored.len(), expected.len(), "{label}");
+        for (actual, expected) in stored.iter().zip(&expected) {
+            let path = std::path::Path::new(expected);
+            if path.is_absolute() {
+                // Native absolute paths can mix separators on Windows.
+                assert_eq!(std::path::Path::new(actual), path, "{label}");
+            } else {
+                assert_eq!(actual, expected, "{label}");
+            }
+        }
 
         if matches!(entry, "snippet.place" | "library.place") {
             let pdf = s.execute("file.exportPdf", &json!({"media": true})).unwrap();
             let bytes = designcraft_engine::cmd::base64_decode(pdf["base64"].as_str().unwrap());
-            let linked = String::from_utf8_lossy(&bytes).contains(&format!("({})", named("full.pdf")));
+            // Relative paths and Windows drive-absolute paths have a PDF file specification.
+            // An absolute path without a drive is unsupported.
+            let full = named("full.pdf").replace('\\', "/");
+            let drive = full.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && full.get(1..3) == Some(":/");
+            let expected_path = if drive { format!("/{}/{}", &full[..1], &full[3..]) } else { full };
+            let expected_link = target != "never saved" || drive;
+            let linked = String::from_utf8_lossy(&bytes).contains(&format!("({expected_path})"));
             let warned = pdf["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("Open File"));
-            // A full path on this system has no form in a PDF.
-            assert_eq!((linked, warned), (target != "never saved", target == "never saved"), "{label}: {}", pdf["warnings"]);
+            assert_eq!((linked, warned), (expected_link, !expected_link), "{label}: {}", pdf["warnings"]);
         }
     }
 }
