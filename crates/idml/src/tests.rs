@@ -739,8 +739,8 @@ fn slightly_slanted_text_frame_sets_its_text_in_the_rectangle() {
     assert!(lines.iter().all(|l| (l.x0 - area.x0).abs() < 1e-9), "every line starts at the column edge");
 }
 
-/// #2615: a linear gradient (fill and stroke) on a slanted text frame keeps the colour it had in
-/// the frame's original space at points off its axis. Mapping only the vector's endpoints back
+/// #2615, #4943: a linear gradient (fill, stroke and gradient feathers) on a slanted text frame keeps the value it had
+/// in the frame's original space at points off its axis. Mapping only the vector's endpoints back
 /// would tilt the parameter field: here the frame's sides lean 8 pt over its 300 pt height, and
 /// the spread point (300, 300) is half-way along the gradient.
 #[test]
@@ -757,12 +757,23 @@ fn a_slanted_text_frames_gradient_keeps_its_parameter_off_the_axis() {
 <GradientStop Self="g1" StopColor="Color/To" Location="100"/>
 </Gradient>
 </idPkg:Graphic>"#;
+    let feathers = [
+        ("TransparencySetting", "Linear", "250 150"),
+        ("StrokeTransparencySetting", "Linear", "250 150"),
+        ("FillTransparencySetting", "Linear", "250 150"),
+        // Off the line y = 150, which the slant leaves in place.
+        ("ContentTransparencySetting", "Radial", "250 100"),
+    ]
+    .map(|(level, kind, start)| {
+        format!(r#"<{level}><GradientFeatherSetting Applied="true" Type="{kind}" Length="100" GradientStart="{start}"/></{level}>"#)
+    })
+    .concat();
     let designmap = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0" Self="d">
 <idPkg:Graphic src="Resources/Graphic.xml"/>
 <Spread Self="sp1"><Page Self="p1"/>
-<TextFrame Self="tf" ItemTransform="1 0 0 1 0 0" FillColor="Gradient/Ramp" StrokeColor="Gradient/Ramp" StrokeWeight="2" GradientFillStart="250 150" GradientFillLength="100" GradientStrokeStart="250 150" GradientStrokeLength="100"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{pts}</PathPointArray></GeometryPathType></PathGeometry></Properties></TextFrame>
+<TextFrame Self="tf" ItemTransform="1 0 0 1 0 0" FillColor="Gradient/Ramp" StrokeColor="Gradient/Ramp" StrokeWeight="2" GradientFillStart="250 150" GradientFillLength="100" GradientStrokeStart="250 150" GradientStrokeLength="100"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{pts}</PathPointArray></GeometryPathType></PathGeometry></Properties>{feathers}</TextFrame>
 </Spread>
 </Document>"#
     );
@@ -782,13 +793,25 @@ fn a_slanted_text_frames_gradient_keeps_its_parameter_off_the_axis() {
         let d = designcraft_geom::Point::new(v[2], v[3]) - designcraft_geom::Point::new(v[0], v[1]);
         (p - designcraft_geom::Point::new(v[0], v[1])).dot(d) / d.hypot2()
     };
+    let feather_of = |effects: &designcraft_doc::Effects| effects.gradient_feather.vector;
     for (x, want) in [(275.0, 0.25), (300.0, 0.5)] {
         let p = it.xf.inverse() * designcraft_geom::Point::new(x, 300.0);
-        for (what, v) in [("fill", it.fill.gradient_vector), ("stroke", it.stroke.gradient_vector)] {
+        for (what, v) in [
+            ("fill", it.fill.gradient_vector),
+            ("stroke", it.stroke.gradient_vector),
+            ("feather", feather_of(&it.effects)),
+            ("stroke feather", feather_of(&it.levels.stroke.effects)),
+            ("fill feather", feather_of(&it.levels.fill.effects)),
+        ] {
             let v = v.unwrap_or_else(|| panic!("{what} gradient vector"));
             let got = param(v, p);
             assert!((got - want).abs() < 1e-9, "{what} at x = {x}: {got} instead of {want}");
         }
+    }
+    // A radial feather keeps its centre and its radius point.
+    let [x0, y0, x1, y1] = feather_of(&it.levels.text.effects).expect("the text's feather");
+    for (point, drawn) in [((x0, y0), (250.0, 100.0)), ((x1, y1), (350.0, 100.0))] {
+        assert!((it.xf * designcraft_geom::Point::from(point)).distance(drawn.into()) < 1e-9, "{point:?} instead of {drawn:?}");
     }
 }
 
